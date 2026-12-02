@@ -1,0 +1,6 @@
+{
+  "name": "SALINGO",
+  "description": "Learn Sasak. Live the Culture. Interactive gamified Bahasa Sasak learning app with dialect pathways, winding learning path, exercise engine, and digital dictionary.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

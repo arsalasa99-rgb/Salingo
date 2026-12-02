@@ -1,0 +1,205 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny all reads and writes
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidStringList(val, maxLen) {
+      return val is list &&
+             val.size() <= maxLen &&
+             (val.size() == 0 || val[0] is string);
+    }
+
+    // --- ENTITY VALIDATION BLUEPRINTS ---
+    function isValidUserProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.displayName is string &&
+             data.displayName.size() >= 1 &&
+             data.displayName.size() <= 80 &&
+             data.activePathwayId is string &&
+             data.activePathwayId.size() >= 1 &&
+             data.activePathwayId.size() <= 64 &&
+             isValidStringList(data.selectedPathwayIds, 10) &&
+             data.currentStreak is int &&
+             data.currentStreak >= 0 &&
+             data.currentStreak <= 10000 &&
+             data.longestStreak is int &&
+             data.longestStreak >= 0 &&
+             data.longestStreak <= 10000 &&
+             data.longestStreak >= data.currentStreak &&
+             (!('lastActivityDate' in data) || (data.lastActivityDate is string && data.lastActivityDate.size() >= 8 && data.lastActivityDate.size() <= 20)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidPathwayProgress(data, userId, pathwayId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.pathwayId is string &&
+             data.pathwayId == pathwayId &&
+             data.pathwayId.size() >= 1 &&
+             data.pathwayId.size() <= 64 &&
+             isValidStringList(data.completedLevelIds, 100) &&
+             data.unlockedLevelNumber is int &&
+             data.unlockedLevelNumber >= 1 &&
+             data.unlockedLevelNumber <= 48 &&
+             isValidStringList(data.completedUnitIds, 20) &&
+             data.totalCompletedSessions is int &&
+             data.totalCompletedSessions >= 0 &&
+             data.totalCompletedSessions <= 100000 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidLearningHistory(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.pathwayId is string &&
+             data.pathwayId.size() >= 1 &&
+             data.pathwayId.size() <= 64 &&
+             data.levelId is string &&
+             data.levelId.size() >= 1 &&
+             data.levelId.size() <= 64 &&
+             data.unitId is string &&
+             data.unitId.size() >= 1 &&
+             data.unitId.size() <= 64 &&
+             data.lessonTitle is string &&
+             data.lessonTitle.size() >= 1 &&
+             data.lessonTitle.size() <= 120 &&
+             data.correctCount is int &&
+             data.correctCount >= 0 &&
+             data.totalCount is int &&
+             data.totalCount >= 1 &&
+             data.totalCount <= 100 &&
+             data.correctCount <= data.totalCount &&
+             data.activityDate is string &&
+             data.activityDate.size() >= 8 &&
+             data.activityDate.size() <= 20 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time;
+    }
+
+    // --- USER PROFILE ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'activePathwayId',
+                         'selectedPathwayIds', 'currentStreak', 'longestStreak',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'activePathwayId',
+                         'selectedPathwayIds', 'currentStreak', 'longestStreak',
+                         'lastActivityDate', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'activePathwayId', 'selectedPathwayIds',
+                         'currentStreak', 'longestStreak', 'lastActivityDate', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // --- INDEPENDENT PATHWAY PROGRESS ---
+      match /pathwayProgress/{pathwayId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(pathwayId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(pathwayId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'pathwayId', 'completedLevelIds',
+                           'unlockedLevelNumber', 'completedUnitIds',
+                           'totalCompletedSessions', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'pathwayId', 'completedLevelIds',
+                           'unlockedLevelNumber', 'completedUnitIds',
+                           'totalCompletedSessions', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidPathwayProgress(incoming(), userId, pathwayId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(pathwayId) &&
+                         isValidPathwayProgress(incoming(), userId, pathwayId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().pathwayId == existing().pathwayId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'completedLevelIds', 'unlockedLevelNumber',
+                           'completedUnitIds', 'totalCompletedSessions', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(pathwayId);
+      }
+
+      // --- LEARNING HISTORY (APPEND-ONLY) ---
+      match /learningHistory/{historyId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(historyId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(historyId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'pathwayId', 'levelId', 'unitId',
+                           'lessonTitle', 'correctCount', 'totalCount',
+                           'activityDate', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'pathwayId', 'levelId', 'unitId',
+                           'lessonTitle', 'correctCount', 'totalCount',
+                           'activityDate', 'createdAt'
+                         ]) &&
+                         isValidLearningHistory(incoming(), userId);
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(historyId);
+      }
+    }
+  }
+}

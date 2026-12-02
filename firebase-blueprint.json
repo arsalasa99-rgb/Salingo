@@ -1,0 +1,185 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Learner profile, active pathway selection, and streak summary synced for authenticated SALINGO users.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID matching the parent document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Learner display name (1-80 characters)."
+        },
+        "activePathwayId": {
+          "type": "string",
+          "description": "Currently active Sasak learning pathway identifier."
+        },
+        "selectedPathwayIds": {
+          "type": "array",
+          "description": "List of selected learning pathway identifiers (max 10)."
+        },
+        "currentStreak": {
+          "type": "integer",
+          "description": "Current consecutive calendar-day learning streak."
+        },
+        "longestStreak": {
+          "type": "integer",
+          "description": "Longest recorded consecutive calendar-day streak."
+        },
+        "lastActivityDate": {
+          "type": "string",
+          "description": "Optional ISO calendar date (YYYY-MM-DD) of last completed lesson."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp() at profile creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp() on every update."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "activePathwayId",
+        "selectedPathwayIds",
+        "currentStreak",
+        "longestStreak",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PathwayProgress": {
+      "title": "PathwayProgress",
+      "description": "Independent learning progress record per selected Sasak pathway.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase UID."
+        },
+        "pathwayId": {
+          "type": "string",
+          "description": "Learning pathway identifier matching the document ID."
+        },
+        "completedLevelIds": {
+          "type": "array",
+          "description": "Completed level IDs within this pathway (max 100)."
+        },
+        "unlockedLevelNumber": {
+          "type": "integer",
+          "description": "Highest unlocked level number (1-48) in this pathway."
+        },
+        "completedUnitIds": {
+          "type": "array",
+          "description": "Completed unit IDs within this pathway (max 20)."
+        },
+        "totalCompletedSessions": {
+          "type": "integer",
+          "description": "Total completed lesson/review sessions in this pathway."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "pathwayId",
+        "completedLevelIds",
+        "unlockedLevelNumber",
+        "completedUnitIds",
+        "totalCompletedSessions",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LearningHistoryEntry": {
+      "title": "LearningHistoryEntry",
+      "description": "Immutable record of a completed lesson session for learning history and streak verification.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase UID."
+        },
+        "pathwayId": {
+          "type": "string",
+          "description": "Learning pathway ID."
+        },
+        "levelId": {
+          "type": "string",
+          "description": "Completed level ID."
+        },
+        "unitId": {
+          "type": "string",
+          "description": "Parent unit ID."
+        },
+        "lessonTitle": {
+          "type": "string",
+          "description": "Lesson title (1-120 characters)."
+        },
+        "correctCount": {
+          "type": "integer",
+          "description": "Number of correct answers in the session."
+        },
+        "totalCount": {
+          "type": "integer",
+          "description": "Total questions in the session."
+        },
+        "activityDate": {
+          "type": "string",
+          "description": "Calendar date (YYYY-MM-DD) when the lesson was completed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "pathwayId",
+        "levelId",
+        "unitId",
+        "lessonTitle",
+        "correctCount",
+        "totalCount",
+        "activityDate",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Per-user SALINGO profile, active pathway, and streak metadata."
+    },
+    "/users/{userId}/pathwayProgress/{pathwayId}": {
+      "schema": {
+        "$ref": "#/entities/PathwayProgress"
+      },
+      "description": "Independent learning progress per selected Sasak pathway."
+    },
+    "/users/{userId}/learningHistory/{historyId}": {
+      "schema": {
+        "$ref": "#/entities/LearningHistoryEntry"
+      },
+      "description": "Append-only history of completed lessons for each user."
+    }
+  }
+}

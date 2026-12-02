@@ -1,0 +1,29 @@
+<resources>
+    <string name="app_name">SALINGO</string>
+    <string name="tagline">Learn Sasak. Live the Culture.</string>
+    <string name="splash_lumi_greeting">Sugeng rauh! Mari belajar Bahasa Sasak bersama SALINGO.</string>
+    <string name="onboarding_1_title">Bahasa Sasak, Banyak Cerita.</string>
+    <string name="onboarding_1_desc">Jelajahi kekayaan tutur masyarakat Sasak di Pulau Lombok, dari dialek sehari-hari hingga kehalusan Basa Sasak Alus.</string>
+    <string name="onboarding_2_title">Belajar Sedikit, Berkembang Setiap Hari.</string>
+    <string name="onboarding_2_desc">Sesi interaktif 5–7 menit per hari dengan kosakata terverifikasi dari kamus rujukan resmi, contoh kalimat nyata, dan pelacakan Streak harian.</string>
+    <string name="language_selection_title">Mau Belajar Bahasa Sasak yang Mana?</string>
+    <string name="language_selection_subtitle">Pilih variasi bahasa yang ingin kamu pelajari dan jelajahi keunikan tutur masyarakat Sasak.</string>
+    <string name="nav_learn">BELAJAR</string>
+    <string name="nav_dictionary">KAMUS</string>
+    <string name="nav_profile">PROFIL</string>
+    <string name="btn_continue_google">Lanjutkan dengan Google</string>
+    <string name="btn_continue_guest">Lanjutkan sebagai Tamu</string>
+    <string name="btn_local_profile">Masuk dengan Nama &amp; Email</string>
+    <string name="btn_next">Lanjutkan</string>
+    <string name="btn_start_learning">Mulai Belajar</string>
+    <string name="btn_review_lesson">Ulangi Pelajaran</string>
+    <string name="btn_check_answer">Periksa</string>
+    <string name="btn_guidebook">Buku Panduan</string>
+    <string name="dictionary_title">Kamus Digital SALINGO</string>
+    <string name="dictionary_search_hint">Cari kosakata Sasak atau Indonesia…</string>
+    <string name="welcome_subtitle">Belajar Bahasa Sasak dengan cara yang menyenangkan, terstruktur, dan berakar pada budaya Lombok.</string>
+    <string name="btn_already_have_account">Sudah Punya Akun</string>
+    <string name="auth_title_login">Masuk ke SALINGO</string>
+    <string name="auth_title_register">Buat Profil Belajarmu</string>
+    <string name="profile_title">Profil Pembelajar</string>
+</resources>

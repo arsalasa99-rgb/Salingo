@@ -1,0 +1,545 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Route
+import androidx.compose.material.icons.rounded.Book
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Route
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.example.data.linguistic.SasakLinguisticCatalog
+import com.example.data.local.SalingoDatabase
+import com.example.data.local.UserPreferencesStore
+import com.example.data.remote.FirestoreSyncRepository
+import com.example.data.remote.GoogleAuthHelper
+import com.example.data.repository.SalingoRepository
+import com.example.ui.SalingoViewModel
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.DictionaryScreen
+import com.example.ui.screens.GuidebookScreen
+import com.example.ui.screens.LanguageSelectionScreen
+import com.example.ui.screens.LearningPathScreen
+import com.example.ui.screens.LessonExerciseScreen
+import com.example.ui.screens.OnboardingFlowScreen
+import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.SplashScreenOne
+import com.example.ui.screens.SplashScreenTwo
+import com.example.ui.screens.WelcomeScreen
+import com.example.ui.theme.DarkBurgundy
+import com.example.ui.theme.SalingoTheme
+import com.example.ui.theme.TenunGoldSoft
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+
+object SalingoRoutes {
+    const val SPLASH_1 = "splash_1"
+    const val SPLASH_2 = "splash_2"
+    const val WELCOME = "welcome"
+    const val ONBOARDING = "onboarding"
+    const val AUTH = "auth/{startInLogin}"
+    const val LANGUAGE_SELECTION = "language_selection"
+    const val TAB_LEARN = "tab_learn"
+    const val TAB_DICTIONARY = "tab_dictionary"
+    const val TAB_PROFILE = "tab_profile"
+    const val GUIDEBOOK = "guidebook/{unitId}"
+    const val LESSON = "lesson/{levelId}"
+
+    fun auth(startInLogin: Boolean = false) = "auth/$startInLogin"
+    fun guidebook(unitId: String) = "guidebook/$unitId"
+    fun lesson(levelId: String) = "lesson/$levelId"
+}
+
+private data class BottomTabItem(
+    val route: String,
+    val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String
+)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            SalingoAppRoot()
+        }
+    }
+}
+
+@Composable
+fun SalingoAppRoot() {
+    val viewModel: SalingoViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val db = SalingoDatabase.getInstance(app)
+                val prefsStore = UserPreferencesStore(app)
+                val firestoreSync = try {
+                    FirestoreSyncRepository(app)
+                } catch (_: Exception) {
+                    null
+                }
+                val repository = SalingoRepository(
+                    progressDao = db.pathwayProgressDao(),
+                    historyDao = db.learningHistoryDao(),
+                    dictionaryDao = db.dictionaryDao(),
+                    prefsStore = prefsStore,
+                    firestoreSync = firestoreSync
+                )
+                SalingoViewModel(repository)
+            }
+        }
+    )
+
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val firebaseUser by remember {
+        GoogleAuthHelper.authStateFlow(Firebase.auth)
+    }.collectAsStateWithLifecycle(initialValue = try { Firebase.auth.currentUser } catch (_: Exception) { null })
+
+    // Sync local progress when an authenticated Google user is present
+    LaunchedEffect(firebaseUser?.uid) {
+        val user = firebaseUser
+        if (user != null && uiState.isPrefsLoaded && uiState.prefs.hasCompletedOnboarding) {
+            viewModel.onGoogleAuthenticated(user.uid, user.displayName, user.email)
+        }
+    }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(uiState.statusBannerMessage) {
+        val msg = uiState.statusBannerMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.dismissBanner()
+        }
+    }
+
+    SalingoTheme(darkTheme = uiState.prefs.darkModeEnabled) {
+        val navController = rememberNavController()
+        val backStackEntry by navController.currentBackStackEntryAsState()
+        val currentRoute = backStackEntry?.destination?.route
+
+        val tabs = remember {
+            listOf(
+                BottomTabItem(
+                    route = SalingoRoutes.TAB_LEARN,
+                    labelRes = R.string.nav_learn,
+                    selectedIcon = Icons.Rounded.Route,
+                    unselectedIcon = Icons.Outlined.Route,
+                    testTag = "nav_tab_learn"
+                ),
+                BottomTabItem(
+                    route = SalingoRoutes.TAB_DICTIONARY,
+                    labelRes = R.string.nav_dictionary,
+                    selectedIcon = Icons.Rounded.Book,
+                    unselectedIcon = Icons.Outlined.Book,
+                    testTag = "nav_tab_dictionary"
+                ),
+                BottomTabItem(
+                    route = SalingoRoutes.TAB_PROFILE,
+                    labelRes = R.string.nav_profile,
+                    selectedIcon = Icons.Rounded.Person,
+                    unselectedIcon = Icons.Outlined.Person,
+                    testTag = "nav_tab_profile"
+                )
+            )
+        }
+
+        val showMainNav = currentRoute in setOf(
+            SalingoRoutes.TAB_LEARN,
+            SalingoRoutes.TAB_DICTIONARY,
+            SalingoRoutes.TAB_PROFILE
+        )
+
+        val navigateToTab: (String) -> Unit = { route ->
+            navController.navigate(route) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useNavRail = showMainNav && maxWidth >= 720.dp
+
+            Scaffold(
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                bottomBar = {
+                    if (showMainNav && !useNavRail) {
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 4.dp,
+                            windowInsets = WindowInsets.navigationBars
+                        ) {
+                            tabs.forEach { tab ->
+                                val selected = currentRoute == tab.route
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navigateToTab(tab.route) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = stringResource(tab.labelRes)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = stringResource(tab.labelRes),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
+                                        )
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = DarkBurgundy,
+                                        selectedTextColor = DarkBurgundy,
+                                        indicatorColor = TenunGoldSoft,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    modifier = Modifier.testTag(tab.testTag)
+                                )
+                            }
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    if (useNavRail) {
+                        NavigationRail(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ) {
+                            tabs.forEach { tab ->
+                                val selected = currentRoute == tab.route
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { navigateToTab(tab.route) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = stringResource(tab.labelRes)
+                                        )
+                                    },
+                                    label = { Text(stringResource(tab.labelRes)) },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = DarkBurgundy,
+                                        selectedTextColor = DarkBurgundy,
+                                        indicatorColor = TenunGoldSoft
+                                    ),
+                                    modifier = Modifier.testTag(tab.testTag)
+                                )
+                            }
+                        }
+                    }
+
+                    Box(modifier = Modifier.weight(1f)) {
+                        NavHost(
+                            navController = navController,
+                            startDestination = SalingoRoutes.SPLASH_1,
+                            enterTransition = {
+                                slideInHorizontally(tween(260)) { it / 5 } + fadeIn(tween(240))
+                            },
+                            exitTransition = {
+                                fadeOut(tween(180))
+                            },
+                            popEnterTransition = {
+                                slideInHorizontally(tween(260)) { -it / 5 } + fadeIn(tween(240))
+                            },
+                            popExitTransition = {
+                                slideOutHorizontally(tween(220)) { it / 5 } + fadeOut(tween(180))
+                            }
+                        ) {
+                            composable(
+                                route = SalingoRoutes.SPLASH_1,
+                                enterTransition = { fadeIn(tween(220)) },
+                                exitTransition = { fadeOut(tween(260)) }
+                            ) {
+                                val isReturning = uiState.isPrefsLoaded &&
+                                    uiState.prefs.hasCompletedOnboarding &&
+                                    uiState.prefs.hasSelectedPathway
+
+                                SplashScreenOne(
+                                    isReturningUser = isReturning,
+                                    onFinished = {
+                                        val nextRoute = when {
+                                            uiState.prefs.hasCompletedOnboarding && uiState.prefs.hasSelectedPathway ->
+                                                SalingoRoutes.TAB_LEARN
+                                            uiState.prefs.hasCompletedOnboarding ->
+                                                SalingoRoutes.LANGUAGE_SELECTION
+                                            else ->
+                                                SalingoRoutes.SPLASH_2
+                                        }
+                                        navController.navigate(nextRoute) {
+                                            popUpTo(SalingoRoutes.SPLASH_1) { inclusive = true }
+                                        }
+                                    }
+                                )
+                            }
+
+                            composable(
+                                route = SalingoRoutes.SPLASH_2,
+                                enterTransition = { fadeIn(tween(300)) },
+                                exitTransition = { fadeOut(tween(220)) }
+                            ) {
+                                SplashScreenTwo(
+                                    onContinue = {
+                                        navController.navigate(SalingoRoutes.WELCOME) {
+                                            popUpTo(SalingoRoutes.SPLASH_2) { inclusive = true }
+                                        }
+                                    }
+                                )
+                            }
+
+                            composable(SalingoRoutes.WELCOME) {
+                                WelcomeScreen(
+                                    onStartOnboarding = {
+                                        navController.navigate(SalingoRoutes.ONBOARDING)
+                                    },
+                                    onExistingAccount = {
+                                        navController.navigate(SalingoRoutes.auth(startInLogin = true))
+                                    }
+                                )
+                            }
+
+                            composable(SalingoRoutes.ONBOARDING) {
+                                OnboardingFlowScreen(
+                                    onBackToWelcome = { navController.popBackStack() },
+                                    onContinueToAuth = {
+                                        navController.navigate(SalingoRoutes.auth(startInLogin = false))
+                                    }
+                                )
+                            }
+
+                            composable(
+                                route = SalingoRoutes.AUTH,
+                                arguments = listOf(navArgument("startInLogin") { type = NavType.BoolType })
+                            ) { entry ->
+                                val startInLogin = entry.arguments?.getBoolean("startInLogin") ?: false
+                                AuthScreen(
+                                    startInLoginMode = startInLogin,
+                                    onBack = { navController.popBackStack() },
+                                    onGoogleAuthSuccess = { user ->
+                                        viewModel.onGoogleAuthenticated(user.uid, user.displayName, user.email)
+                                        navController.navigate(SalingoRoutes.LANGUAGE_SELECTION) {
+                                            popUpTo(SalingoRoutes.WELCOME) { inclusive = true }
+                                        }
+                                    },
+                                    onLocalProfileContinue = { name, email ->
+                                        viewModel.completeOnboarding(
+                                            displayName = name,
+                                            localEmail = email,
+                                            isGuest = false
+                                        )
+                                        navController.navigate(SalingoRoutes.LANGUAGE_SELECTION) {
+                                            popUpTo(SalingoRoutes.WELCOME) { inclusive = true }
+                                        }
+                                    },
+                                    onContinueAsGuest = {
+                                        viewModel.completeOnboarding(
+                                            displayName = "Pembelajar Sasak",
+                                            isGuest = true
+                                        )
+                                        navController.navigate(SalingoRoutes.LANGUAGE_SELECTION) {
+                                            popUpTo(SalingoRoutes.WELCOME) { inclusive = true }
+                                        }
+                                    }
+                                )
+                            }
+
+                            composable(SalingoRoutes.LANGUAGE_SELECTION) {
+                                val canGoBack = navController.previousBackStackEntry != null
+                                LanguageSelectionScreen(
+                                    currentActivePathwayId = uiState.activePathway.id,
+                                    allProgress = uiState.allProgress,
+                                    canNavigateBack = canGoBack,
+                                    onNavigateBack = { navController.popBackStack() },
+                                    onConfirmPathway = { pathwayId ->
+                                        viewModel.selectPathway(pathwayId)
+                                        navController.navigate(SalingoRoutes.TAB_LEARN) {
+                                            popUpTo(SalingoRoutes.LANGUAGE_SELECTION) { inclusive = true }
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                )
+                            }
+
+                            composable(
+                                route = SalingoRoutes.TAB_LEARN,
+                                enterTransition = { fadeIn(tween(200)) },
+                                exitTransition = { fadeOut(tween(150)) }
+                            ) {
+                                LearningPathScreen(
+                                    activePathway = uiState.activePathway,
+                                    sections = uiState.sections,
+                                    progress = uiState.activeProgress,
+                                    streak = uiState.prefs.streak,
+                                    onSwitchPathwayClick = {
+                                        navController.navigate(SalingoRoutes.LANGUAGE_SELECTION)
+                                    },
+                                    onOpenGuidebook = { unitId ->
+                                        navController.navigate(SalingoRoutes.guidebook(unitId))
+                                    },
+                                    onStartLevel = { levelId ->
+                                        navController.navigate(SalingoRoutes.lesson(levelId))
+                                    },
+                                    onOpenProfileStreak = {
+                                        navigateToTab(SalingoRoutes.TAB_PROFILE)
+                                    }
+                                )
+                            }
+
+                            composable(
+                                route = SalingoRoutes.TAB_DICTIONARY,
+                                enterTransition = { fadeIn(tween(200)) },
+                                exitTransition = { fadeOut(tween(150)) }
+                            ) {
+                                DictionaryScreen(
+                                    entries = uiState.filteredDictionaryEntries,
+                                    totalEntriesCount = uiState.allDictionaryEntries.size,
+                                    filter = uiState.dictionaryFilter,
+                                    availableDialects = uiState.availableDialectsAndRegions,
+                                    onQueryChange = viewModel::updateSearchQuery,
+                                    onDirectionChange = viewModel::updateSearchDirection,
+                                    onPathwayFilterChange = viewModel::updatePathwayFilter,
+                                    onDialectFilterChange = viewModel::updateDialectFilter,
+                                    onRegisterFilterChange = viewModel::updateRegisterFilter,
+                                    onClearFilters = viewModel::clearDictionaryFilters,
+                                    onImportData = viewModel::importDictionaryData
+                                )
+                            }
+
+                            composable(
+                                route = SalingoRoutes.TAB_PROFILE,
+                                enterTransition = { fadeIn(tween(200)) },
+                                exitTransition = { fadeOut(tween(150)) }
+                            ) {
+                                ProfileScreen(
+                                    prefs = uiState.prefs,
+                                    firebaseUser = firebaseUser,
+                                    allProgress = uiState.allProgress,
+                                    recentHistory = uiState.recentHistory,
+                                    onUpdateDisplayName = viewModel::updateDisplayName,
+                                    onSelectPathway = { pid ->
+                                        viewModel.selectPathway(pid)
+                                        navigateToTab(SalingoRoutes.TAB_LEARN)
+                                    },
+                                    onOpenLanguageSelection = {
+                                        navController.navigate(SalingoRoutes.LANGUAGE_SELECTION)
+                                    },
+                                    onToggleDarkMode = viewModel::setDarkMode,
+                                    onToggleSoundFeedback = viewModel::setSoundFeedback,
+                                    onGoogleAuthSuccess = { user ->
+                                        viewModel.onGoogleAuthenticated(user.uid, user.displayName, user.email)
+                                    },
+                                    onSignedOut = viewModel::onSignedOut
+                                )
+                            }
+
+                            composable(
+                                route = SalingoRoutes.GUIDEBOOK,
+                                arguments = listOf(navArgument("unitId") { type = NavType.StringType })
+                            ) { entry ->
+                                val unitId = entry.arguments?.getString("unitId").orEmpty()
+                                val unit = viewModel.findUnitById(unitId)
+                                if (unit != null) {
+                                    val vocab = unit.vocabularyEntryIds.mapNotNull { id ->
+                                        uiState.allDictionaryEntries.firstOrNull { it.entryId == id }
+                                            ?: SasakLinguisticCatalog.entryById[id]
+                                    }
+                                    GuidebookScreen(
+                                        unit = unit,
+                                        vocabulary = vocab,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                } else {
+                                    LaunchedEffect(Unit) { navController.popBackStack() }
+                                }
+                            }
+
+                            composable(
+                                route = SalingoRoutes.LESSON,
+                                arguments = listOf(navArgument("levelId") { type = NavType.StringType })
+                            ) { entry ->
+                                val levelId = entry.arguments?.getString("levelId").orEmpty()
+                                val level = viewModel.findLevelById(levelId)
+                                if (level != null) {
+                                    LessonExerciseScreen(
+                                        level = level,
+                                        currentStreak = uiState.prefs.streak,
+                                        onLessonFinished = { correct, total ->
+                                            viewModel.recordLessonCompletion(
+                                                pathwayId = uiState.activePathway.id,
+                                                level = level,
+                                                correctCount = correct,
+                                                totalCount = total
+                                            )
+                                        },
+                                        onExit = { navController.popBackStack() }
+                                    )
+                                } else {
+                                    LaunchedEffect(Unit) { navController.popBackStack() }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
