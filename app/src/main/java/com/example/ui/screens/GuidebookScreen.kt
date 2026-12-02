@@ -28,23 +28,28 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.RecordVoiceOver
-import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.audio.audio_metadata.AudioAsset
+import com.example.audio.audio_player.LocalLearningAudio
+import com.example.audio.audio_player.LocalSalingoSfx
 import com.example.data.model.CurriculumUnit
 import com.example.data.model.DictionaryEntry
 import com.example.data.model.SpeechRegister
+import com.example.ui.components.LumiMood
 import com.example.ui.components.LumiSpeechCard
+import com.example.ui.components.SasakAudioControlCard
 import com.example.ui.components.SectionHeaderTag
 import com.example.ui.components.TenunMotifStrip
 import com.example.ui.theme.DarkBurgundy
@@ -61,9 +66,20 @@ import com.example.ui.theme.WarmIvory
 fun GuidebookScreen(
     unit: CurriculumUnit,
     vocabulary: List<DictionaryEntry>,
+    resolveAudio: (DictionaryEntry) -> AudioAsset?,
     onBack: () -> Unit
 ) {
-    BackHandler(onBack = onBack)
+    val learningAudio = LocalLearningAudio.current
+    val sfx = LocalSalingoSfx.current
+
+    DisposableEffect(Unit) {
+        onDispose { learningAudio?.stop() }
+    }
+
+    BackHandler {
+        learningAudio?.stop()
+        onBack()
+    }
     val listState = rememberSaveable(unit.id, saver = LazyListState.Saver) { LazyListState() }
 
     Column(
@@ -87,7 +103,11 @@ fun GuidebookScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
-                        onClick = onBack,
+                        onClick = {
+                            sfx?.playButtonTap()
+                            learningAudio?.stop()
+                            onBack()
+                        },
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("guidebook_back_button")
@@ -196,7 +216,8 @@ fun GuidebookScreen(
                 item {
                     LumiSpeechCard(
                         message = unit.culturalOrRegisterNote,
-                        subtitle = "Catatan dialek & ragam tutur terverifikasi"
+                        subtitle = "Catatan dialek & ragam tutur terverifikasi",
+                        mood = LumiMood.ENCOURAGING
                     )
                 }
 
@@ -211,7 +232,10 @@ fun GuidebookScreen(
                 }
 
                 items(vocabulary, key = { it.entryId }) { entry ->
-                    GuidebookVocabCard(entry = entry)
+                    GuidebookVocabCard(
+                        entry = entry,
+                        audioAsset = resolveAudio(entry)
+                    )
                 }
             }
         }
@@ -219,7 +243,10 @@ fun GuidebookScreen(
 }
 
 @Composable
-private fun GuidebookVocabCard(entry: DictionaryEntry) {
+private fun GuidebookVocabCard(
+    entry: DictionaryEntry,
+    audioAsset: AudioAsset?
+) {
     val (regBg, regFg) = when (entry.speechRegister) {
         SpeechRegister.ALUS -> DarkBurgundy to WarmIvory
         SpeechRegister.BIASA -> TenunGoldSoft to TenunGoldDark
@@ -321,35 +348,17 @@ private fun GuidebookVocabCard(entry: DictionaryEntry) {
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = entry.sourceDocument,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f)
-                )
-                if (entry.verifiedAudioPath == null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.VolumeOff,
-                            contentDescription = "Audio penutur asli belum tersedia",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "Audio segera hadir",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                        )
-                    }
-                }
+            if (audioAsset != null) {
+                Spacer(Modifier.height(10.dp))
+                SasakAudioControlCard(asset = audioAsset)
             }
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = entry.sourceDocument,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

@@ -35,7 +35,6 @@ import androidx.compose.material.icons.rounded.FilterListOff
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Verified
-import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -53,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,17 +65,23 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.audio.audio_metadata.AudioAsset
+import com.example.audio.audio_player.LocalLearningAudio
+import com.example.audio.audio_player.LocalSalingoSfx
 import com.example.data.linguistic.SasakLinguisticCatalog
 import com.example.data.model.DictionaryEntry
 import com.example.data.model.SearchDirection
 import com.example.data.model.SpeechRegister
 import com.example.data.model.ValidationStatus
-import androidx.compose.ui.text.style.TextAlign
 import com.example.ui.DictionaryFilterState
 import com.example.ui.components.LumiMascot
+import com.example.ui.components.LumiMood
+import com.example.ui.components.SasakAudioControlCard
+import com.example.ui.components.SasakAudioPlayButton
 import com.example.ui.components.SectionHeaderTag
 import com.example.ui.components.TenunMotifStrip
 import com.example.ui.theme.CorrectGreen
@@ -97,6 +103,7 @@ fun DictionaryScreen(
     totalEntriesCount: Int,
     filter: DictionaryFilterState,
     availableDialects: List<String>,
+    resolveAudio: (DictionaryEntry) -> AudioAsset?,
     onQueryChange: (String) -> Unit,
     onDirectionChange: (SearchDirection) -> Unit,
     onPathwayFilterChange: (String?) -> Unit,
@@ -108,6 +115,12 @@ fun DictionaryScreen(
     var selectedEntry by remember { mutableStateOf<DictionaryEntry?>(null) }
     var showImportDialog by remember { mutableStateOf(false) }
     val listState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val learningAudio = LocalLearningAudio.current
+    val sfx = LocalSalingoSfx.current
+
+    DisposableEffect(Unit) {
+        onDispose { learningAudio?.stop() }
+    }
 
     val hasActiveFilters = filter.query.isNotBlank() ||
         filter.selectedPathwayId != null ||
@@ -240,7 +253,10 @@ fun DictionaryScreen(
                             SearchDirection.entries.forEach { dir ->
                                 FilterChip(
                                     selected = filter.direction == dir,
-                                    onClick = { onDirectionChange(dir) },
+                                    onClick = {
+                                        sfx?.playOptionSelect()
+                                        onDirectionChange(dir)
+                                    },
                                     label = { Text(dir.label, style = MaterialTheme.typography.labelMedium) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = DarkBurgundy,
@@ -254,7 +270,10 @@ fun DictionaryScreen(
                                 val active = filter.selectedRegister == reg
                                 FilterChip(
                                     selected = active,
-                                    onClick = { onRegisterFilterChange(if (active) null else reg) },
+                                    onClick = {
+                                        sfx?.playOptionSelect()
+                                        onRegisterFilterChange(if (active) null else reg)
+                                    },
                                     label = { Text(reg.displayLabel, style = MaterialTheme.typography.labelMedium) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = TenunGold,
@@ -278,7 +297,10 @@ fun DictionaryScreen(
                                 val active = filter.selectedPathwayId == pathway.id
                                 FilterChip(
                                     selected = active,
-                                    onClick = { onPathwayFilterChange(if (active) null else pathway.id) },
+                                    onClick = {
+                                        sfx?.playOptionSelect()
+                                        onPathwayFilterChange(if (active) null else pathway.id)
+                                    },
                                     label = { Text(pathway.name, style = MaterialTheme.typography.labelSmall) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = SageGreenDark,
@@ -291,7 +313,10 @@ fun DictionaryScreen(
                                 val active = filter.selectedDialectOrRegion == dialect
                                 FilterChip(
                                     selected = active,
-                                    onClick = { onDialectFilterChange(if (active) null else dialect) },
+                                    onClick = {
+                                        sfx?.playOptionSelect()
+                                        onDialectFilterChange(if (active) null else dialect)
+                                    },
                                     label = { Text(dialect, style = MaterialTheme.typography.labelSmall) }
                                 )
                             }
@@ -340,6 +365,7 @@ fun DictionaryScreen(
                         ) {
                             LumiMascot(
                                 size = 136.dp,
+                                mood = LumiMood.THINKING,
                                 animateFloat = true,
                                 showGroundShadow = true,
                                 contentDescription = "LUMI membantu mencari kosakata"
@@ -369,10 +395,15 @@ fun DictionaryScreen(
                     }
                 } else {
                     items(entries, key = { it.entryId }) { entry ->
+                        val entryAudio = resolveAudio(entry)
                         Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                             DictionaryEntryCard(
                                 entry = entry,
-                                onClick = { selectedEntry = entry }
+                                audioAsset = entryAudio,
+                                onClick = {
+                                    sfx?.playSheetToggle()
+                                    selectedEntry = entry
+                                }
                             )
                         }
                     }
@@ -386,11 +417,17 @@ fun DictionaryScreen(
     if (detail != null) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
-            onDismissRequest = { selectedEntry = null },
+            onDismissRequest = {
+                learningAudio?.stop()
+                selectedEntry = null
+            },
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.surface
         ) {
-            DictionaryDetailSheet(entry = detail)
+            DictionaryDetailSheet(
+                entry = detail,
+                audioAsset = resolveAudio(detail)
+            )
         }
     }
 
@@ -408,6 +445,7 @@ fun DictionaryScreen(
 @Composable
 private fun DictionaryEntryCard(
     entry: DictionaryEntry,
+    audioAsset: AudioAsset?,
     onClick: () -> Unit
 ) {
     val (regBg, regFg) = when (entry.speechRegister) {
@@ -480,21 +518,35 @@ private fun DictionaryEntryCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Spacer(Modifier.width(8.dp))
-                val verified = entry.validationStatus == ValidationStatus.VERIFIED
-                Icon(
-                    imageVector = if (verified) Icons.Rounded.Verified else Icons.Rounded.WarningAmber,
-                    contentDescription = entry.validationStatus.displayLabel,
-                    tint = if (verified) CorrectGreen else TenunGoldDark,
-                    modifier = Modifier.size(16.dp)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (audioAsset != null) {
+                        SasakAudioPlayButton(
+                            asset = audioAsset,
+                            compact = true,
+                            testTag = "dict_card_audio_${entry.entryId}"
+                        )
+                    }
+                    val verified = entry.validationStatus == ValidationStatus.VERIFIED
+                    Icon(
+                        imageVector = if (verified) Icons.Rounded.Verified else Icons.Rounded.WarningAmber,
+                        contentDescription = entry.validationStatus.displayLabel,
+                        tint = if (verified) CorrectGreen else TenunGoldDark,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun DictionaryDetailSheet(entry: DictionaryEntry) {
+private fun DictionaryDetailSheet(
+    entry: DictionaryEntry,
+    audioAsset: AudioAsset?
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -597,31 +649,20 @@ private fun DictionaryDetailSheet(entry: DictionaryEntry) {
         DetailMetaRow("Sumber Kamus", entry.sourceDocument)
         DetailMetaRow("Referensi Halaman", entry.sourcePage)
 
-        Spacer(Modifier.height(12.dp))
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = DustyRose.copy(alpha = 0.55f),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier.padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically
+        Spacer(Modifier.height(14.dp))
+        if (audioAsset != null) {
+            SasakAudioControlCard(asset = audioAsset)
+        } else {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = DustyRose.copy(alpha = 0.45f),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.VolumeOff,
-                    contentDescription = null,
-                    tint = SoftBurgundy,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
                 Text(
-                    text = if (entry.verifiedAudioPath != null) {
-                        "Audio penutur asli tersedia."
-                    } else {
-                        "Rekaman penutur asli Sasak untuk entri ini belum tersedia (SALINGO tidak menggunakan suara buatan sebagai rujukan lafal asli)."
-                    },
+                    text = "Rekaman pelafalan untuk entri ini belum diunggah. Gunakan panduan pelafalan di atas atau unggah rekaman asli melalui Manajemen Audio.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = DarkBurgundy
+                    color = DarkBurgundy,
+                    modifier = Modifier.padding(12.dp)
                 )
             }
         }

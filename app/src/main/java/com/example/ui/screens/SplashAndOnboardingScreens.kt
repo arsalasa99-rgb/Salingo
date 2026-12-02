@@ -85,8 +85,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.R
+import com.example.audio.audio_player.LocalSalingoSfx
 import com.example.data.remote.GoogleAuthHelper
 import com.example.ui.components.LumiMascot
+import com.example.ui.components.LumiMood
 import com.example.ui.components.LumiSpeechBubble
 import com.example.ui.components.SalingoPrimaryButton
 import com.example.ui.components.SalingoSecondaryButton
@@ -166,6 +168,7 @@ fun SplashScreenOne(
                     ) {
                         LumiMascot(
                             size = 172.dp,
+                            mood = LumiMood.WELCOMING,
                             animatePopIn = true,
                             contentDescription = "LUMI — Maskot SALINGO"
                         )
@@ -262,6 +265,7 @@ fun SplashScreenTwo(
             ) {
                 LumiMascot(
                     size = 224.dp,
+                    mood = LumiMood.WELCOMING,
                     animateFloat = true,
                     showGroundShadow = true,
                     contentDescription = "LUMI menyambut pembelajar Bahasa Sasak"
@@ -327,6 +331,7 @@ fun WelcomeScreen(
             ) {
                 LumiMascot(
                     size = 204.dp,
+                    mood = LumiMood.WELCOMING,
                     animateFloat = true,
                     showGroundShadow = true,
                     contentDescription = "LUMI — Maskot SALINGO"
@@ -529,6 +534,7 @@ private fun OnboardingStepOneContent() {
         Spacer(Modifier.height(8.dp))
         LumiMascot(
             size = 196.dp,
+            mood = LumiMood.ENCOURAGING,
             animateFloat = true,
             showGroundShadow = true,
             contentDescription = "LUMI memperkenalkan keragaman cerita Bahasa Sasak"
@@ -588,6 +594,7 @@ private fun OnboardingStepTwoContent() {
         Spacer(Modifier.height(8.dp))
         LumiMascot(
             size = 196.dp,
+            mood = LumiMood.ENCOURAGING,
             animateFloat = true,
             showGroundShadow = true,
             contentDescription = "LUMI menemani kebiasaan belajar harian"
@@ -706,6 +713,7 @@ fun AuthScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val sfx = LocalSalingoSfx.current
 
     BackHandler(onBack = onBack)
 
@@ -781,6 +789,7 @@ fun AuthScreen(
             ) {
                 LumiMascot(
                     size = 94.dp,
+                    mood = LumiMood.WELCOMING,
                     animateFloat = true,
                     contentDescription = "LUMI menemani proses masuk"
                 )
@@ -829,14 +838,22 @@ fun AuthScreen(
                     AuthModeTab(
                         label = "Buat Akun",
                         selected = !isLoginTab,
-                        onClick = { isLoginTab = false; formError = null },
+                        onClick = {
+                            sfx?.playOptionSelect()
+                            isLoginTab = false
+                            formError = null
+                        },
                         testTag = "auth_tab_register",
                         modifier = Modifier.weight(1f)
                     )
                     AuthModeTab(
                         label = "Masuk",
                         selected = isLoginTab,
-                        onClick = { isLoginTab = true; formError = null },
+                        onClick = {
+                            sfx?.playOptionSelect()
+                            isLoginTab = true
+                            formError = null
+                        },
                         testTag = "auth_tab_login",
                         modifier = Modifier.weight(1f)
                     )

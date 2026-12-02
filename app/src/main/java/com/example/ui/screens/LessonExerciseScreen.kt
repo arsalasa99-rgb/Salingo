@@ -42,7 +42,6 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.RecordVoiceOver
-import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -63,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -71,13 +72,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.audio.audio_metadata.AudioAsset
+import com.example.audio.audio_player.LocalLearningAudio
+import com.example.audio.audio_player.LocalSalingoSfx
 import com.example.data.model.CurriculumLevel
 import com.example.data.model.ExerciseFormat
 import com.example.data.model.ExerciseQuestion
 import com.example.data.model.StreakInfo
 import com.example.ui.components.LumiMascot
+import com.example.ui.components.LumiMood
 import com.example.ui.components.LumiSpeechBubble
 import com.example.ui.components.SalingoPrimaryButton
+import com.example.ui.components.SasakAudioControlCard
 import com.example.ui.components.SectionHeaderTag
 import com.example.ui.components.TenunMotifStrip
 import com.example.ui.theme.CorrectGreen
@@ -102,9 +108,13 @@ private enum class FeedbackState { NONE, CORRECT, INCORRECT }
 fun LessonExerciseScreen(
     level: CurriculumLevel,
     currentStreak: StreakInfo,
+    willCompleteUnit: Boolean = false,
+    resolveExerciseAudio: (lessonId: String, highlightText: String, correctAnswer: String) -> AudioAsset? = { _, _, _ -> null },
     onLessonFinished: (correctCount: Int, totalCount: Int) -> Unit,
     onExit: () -> Unit
 ) {
+    val sfx = LocalSalingoSfx.current
+    val learningAudio = LocalLearningAudio.current
     val questions = level.exercises
     var questionIndex by remember(level.id) { mutableIntStateOf(0) }
     var correctCount by remember(level.id) { mutableIntStateOf(0) }
@@ -122,8 +132,21 @@ fun LessonExerciseScreen(
 
     var feedbackState by remember(questionIndex) { mutableStateOf(FeedbackState.NONE) }
 
+    // Stop learning audio when changing questions or leaving the lesson screen
+    LaunchedEffect(questionIndex, isCompleted) {
+        learningAudio?.stop()
+    }
+    DisposableEffect(Unit) {
+        onDispose { learningAudio?.stop() }
+    }
+
     BackHandler {
-        if (isCompleted) onExit() else showExitConfirm = true
+        if (isCompleted) {
+            learningAudio?.stop()
+            onExit()
+        } else {
+            showExitConfirm = true
+        }
     }
 
     if (questions.isEmpty()) {
@@ -140,6 +163,7 @@ fun LessonExerciseScreen(
         ) {
             LumiMascot(
                 size = 152.dp,
+                mood = LumiMood.THINKING,
                 animateFloat = true,
                 showGroundShadow = true,
                 contentDescription = "LUMI memberi tahu materi sedang disiapkan"
@@ -169,7 +193,11 @@ fun LessonExerciseScreen(
             correctCount = correctCount,
             totalCount = questions.size,
             streak = currentStreak,
-            onDone = onExit
+            isUnitComplete = willCompleteUnit,
+            onDone = {
+                learningAudio?.stop()
+                onExit()
+            }
         )
         return
     }
@@ -217,12 +245,15 @@ fun LessonExerciseScreen(
         if (isCorrect) {
             correctCount += 1
             feedbackState = FeedbackState.CORRECT
+            sfx?.playCorrect()
         } else {
             feedbackState = FeedbackState.INCORRECT
+            sfx?.playIncorrect()
         }
     }
 
     fun advanceOrFinish() {
+        learningAudio?.stop()
         if (questionIndex < questions.lastIndex) {
             questionIndex += 1
         } else {
@@ -309,18 +340,30 @@ fun LessonExerciseScreen(
 
                 Spacer(Modifier.height(18.dp))
 
+                val questionAudio = resolveExerciseAudio(
+                    level.id,
+                    currentQuestion.highlightText,
+                    currentQuestion.correctAnswer
+                )
+
                 when (currentQuestion.format) {
                     ExerciseFormat.MULTIPLE_CHOICE -> {
                         HighlightPromptCard(
                             text = currentQuestion.highlightText,
-                            phoneticHint = currentQuestion.phoneticHint
+                            phoneticHint = currentQuestion.phoneticHint,
+                            audioAsset = questionAudio
                         )
                         Spacer(Modifier.height(18.dp))
                         OptionListSelector(
                             options = currentQuestion.options,
                             selectedOption = selectedOption,
+                            correctAnswer = currentQuestion.correctAnswer,
+                            feedbackState = feedbackState,
                             enabled = feedbackState == FeedbackState.NONE,
-                            onSelect = { selectedOption = it }
+                            onSelect = {
+                                sfx?.playOptionSelect()
+                                selectedOption = it
+                            }
                         )
                     }
 
@@ -330,31 +373,49 @@ fun LessonExerciseScreen(
                         } else {
                             currentQuestion.highlightText
                         }
-                        HighlightPromptCard(text = previewSentence, phoneticHint = "")
+                        HighlightPromptCard(
+                            text = previewSentence,
+                            phoneticHint = "",
+                            audioAsset = questionAudio
+                        )
                         Spacer(Modifier.height(18.dp))
                         OptionListSelector(
                             options = currentQuestion.options,
                             selectedOption = selectedOption,
+                            correctAnswer = currentQuestion.correctAnswer,
+                            feedbackState = feedbackState,
                             enabled = feedbackState == FeedbackState.NONE,
-                            onSelect = { selectedOption = it }
+                            onSelect = {
+                                sfx?.playOptionSelect()
+                                selectedOption = it
+                            }
                         )
                     }
 
                     ExerciseFormat.LISTENING -> {
-                        ListeningExerciseCard(question = currentQuestion)
+                        ListeningExerciseCard(
+                            question = currentQuestion,
+                            audioAsset = questionAudio
+                        )
                         Spacer(Modifier.height(18.dp))
                         OptionListSelector(
                             options = currentQuestion.options,
                             selectedOption = selectedOption,
+                            correctAnswer = currentQuestion.correctAnswer,
+                            feedbackState = feedbackState,
                             enabled = feedbackState == FeedbackState.NONE,
-                            onSelect = { selectedOption = it }
+                            onSelect = {
+                                sfx?.playOptionSelect()
+                                selectedOption = it
+                            }
                         )
                     }
 
                     ExerciseFormat.TRANSLATION -> {
                         HighlightPromptCard(
                             text = currentQuestion.highlightText,
-                            phoneticHint = currentQuestion.phoneticHint
+                            phoneticHint = currentQuestion.phoneticHint,
+                            audioAsset = questionAudio
                         )
                         Spacer(Modifier.height(18.dp))
                         OutlinedTextField(
@@ -377,13 +438,18 @@ fun LessonExerciseScreen(
                     }
 
                     ExerciseFormat.WORD_BANK -> {
-                        HighlightPromptCard(text = "\"${currentQuestion.highlightText}\"", phoneticHint = "")
+                        HighlightPromptCard(
+                            text = "\"${currentQuestion.highlightText}\"",
+                            phoneticHint = "",
+                            audioAsset = questionAudio
+                        )
                         Spacer(Modifier.height(16.dp))
                         WordBankBuilder(
                             tokens = currentQuestion.wordBankTokens,
                             selectedIndices = selectedWordBankIndices,
                             enabled = feedbackState == FeedbackState.NONE,
                             onTokenTap = { idx ->
+                                sfx?.playOptionSelect()
                                 if (idx in selectedWordBankIndices) {
                                     selectedWordBankIndices.remove(idx)
                                 } else {
@@ -402,6 +468,7 @@ fun LessonExerciseScreen(
                             enabled = feedbackState == FeedbackState.NONE,
                             onSelectSasak = { s ->
                                 if (s !in matchedSasakItems) {
+                                    sfx?.playOptionSelect()
                                     selectedSasakPair = s
                                     pairMismatchNotice = false
                                 }
@@ -412,10 +479,12 @@ fun LessonExerciseScreen(
                                     it.sasak == activeSasak && it.indonesian == indo
                                 }
                                 if (match != null) {
+                                    sfx?.playCorrect()
                                     matchedSasakItems.add(activeSasak)
                                     selectedSasakPair = null
                                     pairMismatchNotice = false
                                 } else {
+                                    sfx?.playIncorrect()
                                     pairMismatchNotice = true
                                 }
                             }
@@ -442,6 +511,7 @@ fun LessonExerciseScreen(
                             text = "Periksa",
                             onClick = { evaluateAnswer() },
                             enabled = canCheck,
+                            playClickSound = false,
                             testTag = "check_answer_button",
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -472,7 +542,8 @@ fun LessonExerciseScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 LumiMascot(
-                                    size = 72.dp,
+                                    size = 74.dp,
+                                    mood = if (isCorrect) LumiMood.CELEBRATING else LumiMood.CONCERNED_FRIENDLY,
                                     animatePopIn = true,
                                     animateFloat = isCorrect,
                                     contentDescription = if (isCorrect) {
@@ -501,6 +572,15 @@ fun LessonExerciseScreen(
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.ExtraBold,
                                             color = if (isCorrect) CorrectGreen else IncorrectRed
+                                        )
+                                    }
+                                    if (!isCorrect && currentQuestion.correctAnswer.isNotBlank()) {
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = "Jawaban tepat: ${currentQuestion.correctAnswer}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = DarkBurgundy
                                         )
                                     }
                                     Spacer(Modifier.height(6.dp))
@@ -550,6 +630,7 @@ fun LessonExerciseScreen(
                 TextButton(
                     onClick = {
                         showExitConfirm = false
+                        learningAudio?.stop()
                         onExit()
                     },
                     modifier = Modifier.testTag("confirm_exit_exercise_button")
@@ -569,7 +650,8 @@ fun LessonExerciseScreen(
 @Composable
 private fun HighlightPromptCard(
     text: String,
-    phoneticHint: String
+    phoneticHint: String,
+    audioAsset: AudioAsset? = null
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -606,12 +688,19 @@ private fun HighlightPromptCard(
                     )
                 }
             }
+            if (audioAsset != null) {
+                Spacer(Modifier.height(14.dp))
+                SasakAudioControlCard(asset = audioAsset)
+            }
         }
     }
 }
 
 @Composable
-private fun ListeningExerciseCard(question: ExerciseQuestion) {
+private fun ListeningExerciseCard(
+    question: ExerciseQuestion,
+    audioAsset: AudioAsset?
+) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
@@ -629,7 +718,7 @@ private fun ListeningExerciseCard(question: ExerciseQuestion) {
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = if (question.verifiedAudioPath != null) Icons.Rounded.Headphones else Icons.Rounded.RecordVoiceOver,
+                        imageVector = if (audioAsset != null) Icons.Rounded.Headphones else Icons.Rounded.RecordVoiceOver,
                         contentDescription = "Panduan menyimak Bahasa Sasak",
                         tint = DarkBurgundy,
                         modifier = Modifier.size(34.dp)
@@ -651,29 +740,24 @@ private fun ListeningExerciseCard(question: ExerciseQuestion) {
                 color = TenunGold,
                 textAlign = TextAlign.Center
             )
-            if (question.verifiedAudioPath == null) {
-                Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
+            if (audioAsset != null) {
+                SasakAudioControlCard(
+                    asset = audioAsset,
+                    darkSurface = true
+                )
+            } else {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = SoftBurgundy
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.VolumeOff,
-                            contentDescription = null,
-                            tint = WarmIvory.copy(alpha = 0.85f),
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "Rekaman penutur asli menunggu kurasi — gunakan panduan pelafalan",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = WarmIvory.copy(alpha = 0.9f)
-                        )
-                    }
+                    Text(
+                        text = "Rekaman pelafalan asli belum diunggah untuk soal ini — gunakan panduan pelafalan di atas.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = WarmIvory.copy(alpha = 0.92f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
                 }
             }
         }
@@ -684,24 +768,61 @@ private fun ListeningExerciseCard(question: ExerciseQuestion) {
 private fun OptionListSelector(
     options: List<String>,
     selectedOption: String?,
+    correctAnswer: String,
+    feedbackState: FeedbackState,
     enabled: Boolean,
     onSelect: (String) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         options.forEachIndexed { idx, option ->
             val isSelected = selectedOption == option
+            val isCorrectOption = option.trim().equals(correctAnswer.trim(), ignoreCase = true)
+            val showCorrectHighlight = feedbackState != FeedbackState.NONE && isCorrectOption
+            val showWrongHighlight = feedbackState == FeedbackState.INCORRECT && isSelected && !isCorrectOption
+
+            val optionScale by animateFloatAsState(
+                targetValue = when {
+                    showCorrectHighlight -> 1.02f
+                    isSelected -> 1.01f
+                    else -> 1f
+                },
+                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                label = "option_scale_$idx"
+            )
+
+            val containerColor = when {
+                showCorrectHighlight -> CorrectGreenContainer
+                showWrongHighlight -> IncorrectRedContainer
+                isSelected -> TenunGoldSoft
+                else -> MaterialTheme.colorScheme.surfaceContainerLowest
+            }
+            val borderColor = when {
+                showCorrectHighlight -> CorrectGreen
+                showWrongHighlight -> IncorrectRed
+                isSelected -> DarkBurgundy
+                else -> MaterialTheme.colorScheme.outlineVariant
+            }
+            val badgeBg = when {
+                showCorrectHighlight -> CorrectGreen
+                showWrongHighlight -> IncorrectRed
+                isSelected -> DarkBurgundy
+                else -> DustyRose
+            }
+            val badgeFg = if (showCorrectHighlight || showWrongHighlight || isSelected) WarmIvory else DarkBurgundy
+
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .scale(optionScale)
                     .defaultMinSize(minHeight = 56.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .clickable(enabled = enabled) { onSelect(option) }
                     .testTag("exercise_option_$idx"),
                 shape = RoundedCornerShape(16.dp),
-                color = if (isSelected) TenunGoldSoft else MaterialTheme.colorScheme.surfaceContainerLowest,
+                color = containerColor,
                 border = BorderStroke(
-                    width = if (isSelected) 2.5.dp else 1.2.dp,
-                    color = if (isSelected) DarkBurgundy else MaterialTheme.colorScheme.outlineVariant
+                    width = if (isSelected || showCorrectHighlight || showWrongHighlight) 2.5.dp else 1.2.dp,
+                    color = borderColor
                 )
             ) {
                 Row(
@@ -712,7 +833,7 @@ private fun OptionListSelector(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = if (isSelected) DarkBurgundy else DustyRose,
+                        color = badgeBg,
                         modifier = Modifier.size(28.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -720,7 +841,7 @@ private fun OptionListSelector(
                                 text = "${idx + 1}",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = if (isSelected) WarmIvory else DarkBurgundy
+                                color = badgeFg
                             )
                         }
                     }
@@ -728,7 +849,7 @@ private fun OptionListSelector(
                     Text(
                         text = option,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        fontWeight = if (isSelected || showCorrectHighlight) FontWeight.ExtraBold else FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
@@ -969,10 +1090,19 @@ private fun LessonCompletionCelebrationScreen(
     correctCount: Int,
     totalCount: Int,
     streak: StreakInfo,
+    isUnitComplete: Boolean,
     onDone: () -> Unit
 ) {
+    val sfx = LocalSalingoSfx.current
     var revealed by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { revealed = true }
+    LaunchedEffect(Unit) {
+        revealed = true
+        if (isUnitComplete) {
+            sfx?.playUnitComplete()
+        } else {
+            sfx?.playLessonComplete()
+        }
+    }
 
     val accuracy = if (totalCount == 0) 100 else ((correctCount * 100) / totalCount)
 
@@ -1010,12 +1140,17 @@ private fun LessonCompletionCelebrationScreen(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     LumiSpeechBubble(
-                        text = "Solah gati! Kamu berhasil menuntaskan Level $levelNumber!",
+                        text = if (isUnitComplete) {
+                            "Solah gati! Seluruh unit ini berhasil kamu tuntaskan!"
+                        } else {
+                            "Solah gati! Kamu berhasil menuntaskan Level $levelNumber!"
+                        },
                         modifier = Modifier.widthIn(max = 340.dp)
                     )
                     Spacer(Modifier.height(8.dp))
                     LumiMascot(
-                        size = 184.dp,
+                        size = 188.dp,
+                        mood = LumiMood.CELEBRATING,
                         animatePopIn = true,
                         animateFloat = true,
                         showGroundShadow = true,
@@ -1026,7 +1161,7 @@ private fun LessonCompletionCelebrationScreen(
 
             Spacer(Modifier.height(16.dp))
             SectionHeaderTag(
-                label = "LEVEL $levelNumber SELESAI",
+                label = if (isUnitComplete) "UNIT TUNTAS • LEVEL $levelNumber SELESAI" else "LEVEL $levelNumber SELESAI",
                 backgroundColor = CorrectGreenContainer,
                 contentColor = CorrectGreen
             )

@@ -36,16 +36,22 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -57,6 +63,12 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.audio.audio_assets.AudioFileStorageManager
+import com.example.audio.audio_player.LocalLearningAudio
+import com.example.audio.audio_player.LocalSalingoSfx
+import com.example.audio.audio_player.SalingoLearningAudioPlayer
+import com.example.audio.audio_player.SalingoSoundEffectsPlayer
+import com.example.audio.audio_repository.AudioRepository
 import com.example.data.linguistic.SasakLinguisticCatalog
 import com.example.data.local.SalingoDatabase
 import com.example.data.local.UserPreferencesStore
@@ -64,6 +76,7 @@ import com.example.data.remote.FirestoreSyncRepository
 import com.example.data.remote.GoogleAuthHelper
 import com.example.data.repository.SalingoRepository
 import com.example.ui.SalingoViewModel
+import com.example.ui.screens.AudioManagementScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.DictionaryScreen
 import com.example.ui.screens.GuidebookScreen
@@ -93,6 +106,7 @@ object SalingoRoutes {
     const val TAB_PROFILE = "tab_profile"
     const val GUIDEBOOK = "guidebook/{unitId}"
     const val LESSON = "lesson/{levelId}"
+    const val AUDIO_MANAGEMENT = "audio_management"
 
     fun auth(startInLogin: Boolean = false) = "auth/$startInLogin"
     fun guidebook(unitId: String) = "guidebook/$unitId"
@@ -137,15 +151,48 @@ fun SalingoAppRoot() {
                     prefsStore = prefsStore,
                     firestoreSync = firestoreSync
                 )
-                SalingoViewModel(repository)
+                val audioStorage = AudioFileStorageManager(app)
+                val audioRepository = AudioRepository(
+                    audioDao = db.audioAssetDao(),
+                    dictionaryDao = db.dictionaryDao(),
+                    storageManager = audioStorage
+                )
+                SalingoViewModel(repository, audioRepository)
             }
         }
     )
 
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val sfxPlayer = remember(context) { SalingoSoundEffectsPlayer(context) }
+    val learningAudioPlayer = remember(context) { SalingoLearningAudioPlayer(context) }
+
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val learningAudioState by learningAudioPlayer.playbackState.collectAsStateWithLifecycle()
     val firebaseUser by remember {
         GoogleAuthHelper.authStateFlow(Firebase.auth)
     }.collectAsStateWithLifecycle(initialValue = try { Firebase.auth.currentUser } catch (_: Exception) { null })
+
+    // Keep audio settings synchronized across both engines
+    LaunchedEffect(uiState.prefs.audioSettings) {
+        sfxPlayer.updateSettings(uiState.prefs.audioSettings)
+        learningAudioPlayer.updateSettings(uiState.prefs.audioSettings)
+    }
+
+    // Stop learning audio when app moves to background and release engines on dispose
+    DisposableEffect(lifecycleOwner, sfxPlayer, learningAudioPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                learningAudioPlayer.stop()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            learningAudioPlayer.release()
+            sfxPlayer.release()
+        }
+    }
 
     // Sync local progress when an authenticated Google user is present
     LaunchedEffect(firebaseUser?.uid) {
@@ -164,52 +211,72 @@ fun SalingoAppRoot() {
         }
     }
 
-    SalingoTheme(darkTheme = uiState.prefs.darkModeEnabled) {
-        val navController = rememberNavController()
-        val backStackEntry by navController.currentBackStackEntryAsState()
-        val currentRoute = backStackEntry?.destination?.route
-
-        val tabs = remember {
-            listOf(
-                BottomTabItem(
-                    route = SalingoRoutes.TAB_LEARN,
-                    labelRes = R.string.nav_learn,
-                    selectedIcon = Icons.Rounded.Route,
-                    unselectedIcon = Icons.Outlined.Route,
-                    testTag = "nav_tab_learn"
-                ),
-                BottomTabItem(
-                    route = SalingoRoutes.TAB_DICTIONARY,
-                    labelRes = R.string.nav_dictionary,
-                    selectedIcon = Icons.Rounded.Book,
-                    unselectedIcon = Icons.Outlined.Book,
-                    testTag = "nav_tab_dictionary"
-                ),
-                BottomTabItem(
-                    route = SalingoRoutes.TAB_PROFILE,
-                    labelRes = R.string.nav_profile,
-                    selectedIcon = Icons.Rounded.Person,
-                    unselectedIcon = Icons.Outlined.Person,
-                    testTag = "nav_tab_profile"
-                )
-            )
+    LaunchedEffect(learningAudioState.errorMessage) {
+        val err = learningAudioState.errorMessage
+        if (!err.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(err)
+            learningAudioPlayer.clearError()
         }
+    }
 
-        val showMainNav = currentRoute in setOf(
-            SalingoRoutes.TAB_LEARN,
-            SalingoRoutes.TAB_DICTIONARY,
-            SalingoRoutes.TAB_PROFILE
-        )
+    CompositionLocalProvider(
+        LocalSalingoSfx provides sfxPlayer,
+        LocalLearningAudio provides learningAudioPlayer
+    ) {
+        SalingoTheme(darkTheme = uiState.prefs.darkModeEnabled) {
+            val navController = rememberNavController()
+            val backStackEntry by navController.currentBackStackEntryAsState()
+            val currentRoute = backStackEntry?.destination?.route
 
-        val navigateToTab: (String) -> Unit = { route ->
-            navController.navigate(route) {
-                popUpTo(navController.graph.findStartDestination().id) {
-                    saveState = true
-                }
-                launchSingleTop = true
-                restoreState = true
+            // Ensure no learning audio bleeds across screen transitions
+            LaunchedEffect(currentRoute) {
+                learningAudioPlayer.stop()
             }
-        }
+
+            val tabs = remember {
+                listOf(
+                    BottomTabItem(
+                        route = SalingoRoutes.TAB_LEARN,
+                        labelRes = R.string.nav_learn,
+                        selectedIcon = Icons.Rounded.Route,
+                        unselectedIcon = Icons.Outlined.Route,
+                        testTag = "nav_tab_learn"
+                    ),
+                    BottomTabItem(
+                        route = SalingoRoutes.TAB_DICTIONARY,
+                        labelRes = R.string.nav_dictionary,
+                        selectedIcon = Icons.Rounded.Book,
+                        unselectedIcon = Icons.Outlined.Book,
+                        testTag = "nav_tab_dictionary"
+                    ),
+                    BottomTabItem(
+                        route = SalingoRoutes.TAB_PROFILE,
+                        labelRes = R.string.nav_profile,
+                        selectedIcon = Icons.Rounded.Person,
+                        unselectedIcon = Icons.Outlined.Person,
+                        testTag = "nav_tab_profile"
+                    )
+                )
+            }
+
+            val showMainNav = currentRoute in setOf(
+                SalingoRoutes.TAB_LEARN,
+                SalingoRoutes.TAB_DICTIONARY,
+                SalingoRoutes.TAB_PROFILE
+            )
+
+            val navigateToTab: (String) -> Unit = { route ->
+                if (currentRoute != route) {
+                    sfxPlayer.playSheetToggle()
+                }
+                navController.navigate(route) {
+                    popUpTo(navController.graph.findStartDestination().id) {
+                        saveState = true
+                    }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            }
 
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useNavRail = showMainNav && maxWidth >= 720.dp
@@ -408,6 +475,7 @@ fun SalingoAppRoot() {
                                     currentActivePathwayId = uiState.activePathway.id,
                                     allProgress = uiState.allProgress,
                                     canNavigateBack = canGoBack,
+                                    resolvePathwayAudio = viewModel::findAudioForPathway,
                                     onNavigateBack = { navController.popBackStack() },
                                     onConfirmPathway = { pathwayId ->
                                         viewModel.selectPathway(pathwayId)
@@ -454,6 +522,7 @@ fun SalingoAppRoot() {
                                     totalEntriesCount = uiState.allDictionaryEntries.size,
                                     filter = uiState.dictionaryFilter,
                                     availableDialects = uiState.availableDialectsAndRegions,
+                                    resolveAudio = viewModel::findAudioForVocabulary,
                                     onQueryChange = viewModel::updateSearchQuery,
                                     onDirectionChange = viewModel::updateSearchDirection,
                                     onPathwayFilterChange = viewModel::updatePathwayFilter,
@@ -469,11 +538,16 @@ fun SalingoAppRoot() {
                                 enterTransition = { fadeIn(tween(200)) },
                                 exitTransition = { fadeOut(tween(150)) }
                             ) {
+                                val verifiedAudioCount = remember(uiState.audioAssets) {
+                                    uiState.audioAssets.count { it.isVerifiedNative && viewModel.isAudioPlayable(it) }
+                                }
                                 ProfileScreen(
                                     prefs = uiState.prefs,
                                     firebaseUser = firebaseUser,
                                     allProgress = uiState.allProgress,
                                     recentHistory = uiState.recentHistory,
+                                    savedAudioCount = uiState.audioAssets.size,
+                                    verifiedAudioCount = verifiedAudioCount,
                                     onUpdateDisplayName = viewModel::updateDisplayName,
                                     onSelectPathway = { pid ->
                                         viewModel.selectPathway(pid)
@@ -483,11 +557,35 @@ fun SalingoAppRoot() {
                                         navController.navigate(SalingoRoutes.LANGUAGE_SELECTION)
                                     },
                                     onToggleDarkMode = viewModel::setDarkMode,
-                                    onToggleSoundFeedback = viewModel::setSoundFeedback,
+                                    onToggleSoundEffects = viewModel::setSoundEffectsEnabled,
+                                    onToggleLearningAudio = viewModel::setLearningAudioEnabled,
+                                    onToggleVibration = viewModel::setVibrationFeedbackEnabled,
+                                    onOpenAudioManagement = {
+                                        navController.navigate(SalingoRoutes.AUDIO_MANAGEMENT)
+                                    },
                                     onGoogleAuthSuccess = { user ->
                                         viewModel.onGoogleAuthenticated(user.uid, user.displayName, user.email)
                                     },
                                     onSignedOut = viewModel::onSignedOut
+                                )
+                            }
+
+                            composable(SalingoRoutes.AUDIO_MANAGEMENT) {
+                                val validatedLevels = remember(uiState.sections) {
+                                    uiState.sections
+                                        .flatMap { it.units }
+                                        .flatMap { it.levels }
+                                        .filter { it.isContentValidated }
+                                }
+                                AudioManagementScreen(
+                                    savedAssets = uiState.audioAssets,
+                                    dictionaryEntries = uiState.allDictionaryEntries,
+                                    validatedLevels = validatedLevels,
+                                    isFilePlayable = viewModel::isAudioPlayable,
+                                    onSaveNewAudio = viewModel::saveNewAudioAsset,
+                                    onUpdateAudio = viewModel::updateExistingAudioAsset,
+                                    onDeleteAudio = viewModel::deleteAudioAsset,
+                                    onBack = { navController.popBackStack() }
                                 )
                             }
 
@@ -505,6 +603,7 @@ fun SalingoAppRoot() {
                                     GuidebookScreen(
                                         unit = unit,
                                         vocabulary = vocab,
+                                        resolveAudio = viewModel::findAudioForVocabulary,
                                         onBack = { navController.popBackStack() }
                                     )
                                 } else {
@@ -519,9 +618,24 @@ fun SalingoAppRoot() {
                                 val levelId = entry.arguments?.getString("levelId").orEmpty()
                                 val level = viewModel.findLevelById(levelId)
                                 if (level != null) {
+                                    val parentUnit = uiState.sections
+                                        .flatMap { it.units }
+                                        .firstOrNull { u -> u.levels.any { it.id == level.id } }
+                                    val willCompleteUnit = remember(parentUnit, uiState.activeProgress.completedLevelIds, level.id) {
+                                        if (parentUnit == null) {
+                                            false
+                                        } else {
+                                            val remaining = parentUnit.levels
+                                                .map { it.id }
+                                                .filter { it !in uiState.activeProgress.completedLevelIds && it != level.id }
+                                            remaining.isEmpty()
+                                        }
+                                    }
                                     LessonExerciseScreen(
                                         level = level,
                                         currentStreak = uiState.prefs.streak,
+                                        willCompleteUnit = willCompleteUnit,
+                                        resolveExerciseAudio = viewModel::findAudioForExercise,
                                         onLessonFinished = { correct, total ->
                                             viewModel.recordLessonCompletion(
                                                 pathwayId = uiState.activePathway.id,
@@ -541,5 +655,6 @@ fun SalingoAppRoot() {
                 }
             }
         }
+    }
     }
 }

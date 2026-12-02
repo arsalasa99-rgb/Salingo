@@ -30,8 +30,12 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -65,12 +69,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.R
+import com.example.audio.audio_player.LocalSalingoSfx
 import com.example.data.linguistic.SasakLinguisticCatalog
 import com.example.data.local.UserPrefsSnapshot
 import com.example.data.model.LearningHistoryItem
 import com.example.data.model.PathwayProgressState
 import com.example.data.remote.GoogleAuthHelper
 import com.example.ui.components.LumiMascot
+import com.example.ui.components.LumiMood
 import com.example.ui.components.SalingoPrimaryButton
 import com.example.ui.components.SalingoSecondaryButton
 import com.example.ui.components.SectionHeaderTag
@@ -94,11 +100,16 @@ fun ProfileScreen(
     firebaseUser: FirebaseUser?,
     allProgress: Map<String, PathwayProgressState>,
     recentHistory: List<LearningHistoryItem>,
+    savedAudioCount: Int,
+    verifiedAudioCount: Int,
     onUpdateDisplayName: (String) -> Unit,
     onSelectPathway: (String) -> Unit,
     onOpenLanguageSelection: () -> Unit,
     onToggleDarkMode: (Boolean) -> Unit,
-    onToggleSoundFeedback: (Boolean) -> Unit,
+    onToggleSoundEffects: (Boolean) -> Unit,
+    onToggleLearningAudio: (Boolean) -> Unit,
+    onToggleVibration: (Boolean) -> Unit,
+    onOpenAudioManagement: () -> Unit,
     onGoogleAuthSuccess: (FirebaseUser) -> Unit,
     onSignedOut: () -> Unit
 ) {
@@ -106,6 +117,7 @@ fun ProfileScreen(
     var isGoogleLoading by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
     val profileListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val sfx = LocalSalingoSfx.current
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -144,6 +156,7 @@ fun ProfileScreen(
                 ) {
                     LumiMascot(
                         size = 66.dp,
+                        mood = LumiMood.WELCOMING,
                         contentDescription = "LUMI pendamping profil SALINGO"
                     )
                     Spacer(Modifier.width(12.dp))
@@ -423,7 +436,7 @@ fun ProfileScreen(
                     }
                 }
 
-                // Basic Application Settings
+                // Sound, Haptic & Display Settings
                 item {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -436,26 +449,109 @@ fun ProfileScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "Pengaturan Dasar",
+                                text = "Pengaturan Suara & Tampilan",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = DarkBurgundy
+                            )
+                            SettingSwitchRow(
+                                icon = Icons.Rounded.MusicNote,
+                                title = "Efek Suara Antarmuka",
+                                subtitle = "Suara lembut saat mengetuk tombol, jawaban benar/salah, dan kelulusan",
+                                checked = prefs.soundEffectsEnabled,
+                                onCheckedChange = { enabled ->
+                                    onToggleSoundEffects(enabled)
+                                    if (enabled) sfx?.playOptionSelect()
+                                },
+                                tag = "setting_sound_effects_switch"
+                            )
+                            SettingSwitchRow(
+                                icon = Icons.Rounded.RecordVoiceOver,
+                                title = "Audio Pelafalan Sasak",
+                                subtitle = "Aktifkan pemutaran rekaman pelafalan di kamus, panduan, dan latihan",
+                                checked = prefs.learningAudioEnabled,
+                                onCheckedChange = { enabled ->
+                                    sfx?.playOptionSelect()
+                                    onToggleLearningAudio(enabled)
+                                },
+                                tag = "setting_learning_audio_switch"
+                            )
+                            SettingSwitchRow(
+                                icon = Icons.Rounded.Vibration,
+                                title = "Umpan Balik Getaran",
+                                subtitle = "Getaran haptik halus saat berinteraksi dan menjawab latihan",
+                                checked = prefs.vibrationFeedbackEnabled,
+                                onCheckedChange = { enabled ->
+                                    onToggleVibration(enabled)
+                                },
+                                tag = "setting_vibration_switch"
                             )
                             SettingSwitchRow(
                                 icon = Icons.Rounded.DarkMode,
                                 title = "Mode Gelap",
                                 subtitle = "Tema gelap bernuansa Dark Burgundy",
                                 checked = prefs.darkModeEnabled,
-                                onCheckedChange = onToggleDarkMode,
+                                onCheckedChange = { enabled ->
+                                    sfx?.playOptionSelect()
+                                    onToggleDarkMode(enabled)
+                                },
                                 tag = "setting_dark_mode_switch"
                             )
-                            SettingSwitchRow(
-                                icon = Icons.Rounded.VolumeUp,
-                                title = "Umpan Balik Latihan",
-                                subtitle = "Tampilkan perayaan & panduan pelafalan",
-                                checked = prefs.soundFeedbackEnabled,
-                                onCheckedChange = onToggleSoundFeedback,
-                                tag = "setting_feedback_switch"
+                        }
+                    }
+                }
+
+                // Authorized Admin Audio Management Panel
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        color = TenunGoldSoft.copy(alpha = 0.42f),
+                        border = BorderStroke(1.2.dp, TenunGold.copy(alpha = 0.7f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GraphicEq,
+                                        contentDescription = null,
+                                        tint = DarkBurgundy,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Text(
+                                        text = "Manajemen Audio (Admin)",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = DarkBurgundy
+                                    )
+                                }
+                                SectionHeaderTag(
+                                    label = "$savedAudioCount audio",
+                                    backgroundColor = DarkBurgundy,
+                                    contentColor = WarmIvory
+                                )
+                            }
+                            Text(
+                                text = "Unggah, pratinjau, beri metadata, dan simpan rekaman pelafalan penutur asli Sasak secara permanen untuk digunakan pada Kamus, Buku Panduan, dan Latihan. Tersimpan: $savedAudioCount rekaman ($verifiedAudioCount penutur asli terverifikasi).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            SalingoPrimaryButton(
+                                text = "Kelola Audio Sasak",
+                                leadingIcon = Icons.Rounded.VolumeUp,
+                                onClick = onOpenAudioManagement,
+                                testTag = "profile_open_audio_management_button",
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
@@ -494,6 +590,7 @@ fun ProfileScreen(
                             ) {
                                 LumiMascot(
                                     size = 66.dp,
+                                    mood = LumiMood.ENCOURAGING,
                                     contentDescription = "LUMI mengajak memulai pelajaran pertama"
                                 )
                                 Spacer(Modifier.width(12.dp))

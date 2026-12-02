@@ -2,15 +2,20 @@ package com.example.ui.screens
 
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -81,6 +86,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.audio.audio_player.LocalSalingoSfx
 import com.example.data.model.CurriculumLevel
 import com.example.data.model.CurriculumSection
 import com.example.data.model.CurriculumUnit
@@ -89,6 +95,7 @@ import com.example.data.model.NodeType
 import com.example.data.model.PathwayProgressState
 import com.example.data.model.StreakInfo
 import com.example.ui.components.LumiMascot
+import com.example.ui.components.LumiMood
 import com.example.ui.components.SalingoPrimaryButton
 import com.example.ui.components.SectionHeaderTag
 import com.example.ui.components.StreakBadgePill
@@ -123,11 +130,17 @@ fun LearningPathScreen(
 ) {
     var selectedNode by remember { mutableStateOf<Pair<CurriculumUnit, CurriculumLevel>?>(null) }
     val pathListState = rememberSaveable(activePathway.id, saver = LazyListState.Saver) { LazyListState() }
+    val sfx = LocalSalingoSfx.current
 
     val allLevels = remember(sections) { sections.flatMap { it.units }.flatMap { it.levels } }
     val validatedCount = remember(allLevels) { allLevels.count { it.isContentValidated } }
     val completedCount = progress.completedLevelIds.size
     val progressFraction = if (allLevels.isEmpty()) 0f else completedCount.toFloat() / allLevels.size.toFloat()
+    val animatedPathProgress by animateFloatAsState(
+        targetValue = progressFraction.coerceIn(0f, 1f),
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "pathway_overall_progress"
+    )
 
     // Determine current active unlocked level ID (first unlocked & validated level not yet completed)
     val currentActiveLevelId = remember(allLevels, progress) {
@@ -167,7 +180,10 @@ fun LearningPathScreen(
                             .weight(1f, fill = false)
                             .defaultMinSize(minHeight = 44.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable(onClick = onSwitchPathwayClick)
+                            .clickable {
+                                sfx?.playButtonTap()
+                                onSwitchPathwayClick()
+                            }
                             .testTag("pathway_switcher_button"),
                         shape = RoundedCornerShape(14.dp),
                         color = DarkBurgundy,
@@ -229,7 +245,7 @@ fun LearningPathScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     LinearProgressIndicator(
-                        progress = { progressFraction.coerceIn(0f, 1f) },
+                        progress = { animatedPathProgress },
                         modifier = Modifier
                             .weight(1f)
                             .height(8.dp)
@@ -272,6 +288,7 @@ fun LearningPathScreen(
                     ) {
                         LumiMascot(
                             size = 62.dp,
+                            mood = LumiMood.WELCOMING,
                             animateFloat = true,
                             contentDescription = "LUMI mendampingi jalur belajarmu"
                         )
@@ -309,7 +326,10 @@ fun LearningPathScreen(
                             UnitHeaderCard(
                                 unit = unit,
                                 completedLevelIds = progress.completedLevelIds,
-                                onOpenGuidebook = { onOpenGuidebook(unit.id) }
+                                onOpenGuidebook = {
+                                    sfx?.playButtonTap()
+                                    onOpenGuidebook(unit.id)
+                                }
                             )
                         }
 
@@ -321,7 +341,15 @@ fun LearningPathScreen(
                                 progress = progress,
                                 currentActiveLevelId = currentActiveLevelId,
                                 showLumiMascot = unitIdx % 2 == 0,
-                                onNodeTap = { level -> selectedNode = unit to level }
+                                onNodeTap = { level ->
+                                    val unlocked = isLevelUnlocked(level, allLevels, progress)
+                                    if (unlocked && level.isContentValidated) {
+                                        sfx?.playNodeOpen()
+                                    } else {
+                                        sfx?.playSheetToggle()
+                                    }
+                                    selectedNode = unit to level
+                                }
                             )
                         }
                     }
@@ -339,7 +367,10 @@ fun LearningPathScreen(
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
         ModalBottomSheet(
-            onDismissRequest = { selectedNode = null },
+            onDismissRequest = {
+                sfx?.playSheetToggle()
+                selectedNode = null
+            },
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.surface
         ) {
@@ -623,6 +654,7 @@ private fun WindingUnitPathCanvas(
             ) {
                 LumiMascot(
                     size = 74.dp,
+                    mood = LumiMood.ENCOURAGING,
                     animateFloat = true,
                     contentDescription = "LUMI menyemangati belajarmu"
                 )
@@ -711,6 +743,14 @@ private fun LessonNodeButton(
         }
     }
 
+    val nodeInteractionSource = remember { MutableInteractionSource() }
+    val isNodePressed by nodeInteractionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isNodePressed) 0.91f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "node_press_scale"
+    )
+
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         if (isCurrent) {
             Surface(
@@ -734,8 +774,13 @@ private fun LessonNodeButton(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(76.dp)
+                .scale(pressScale)
                 .testTag("lesson_node_${level.id}")
-                .clickable(onClick = onClick)
+                .clickable(
+                    interactionSource = nodeInteractionSource,
+                    indication = null,
+                    onClick = onClick
+                )
         ) {
             if (isCurrent) {
                 Box(

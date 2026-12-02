@@ -38,13 +38,13 @@ import androidx.compose.material.icons.rounded.Landscape
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Terrain
-import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -61,13 +61,18 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.audio.audio_metadata.AudioAsset
+import com.example.audio.audio_player.LocalLearningAudio
+import com.example.audio.audio_player.LocalSalingoSfx
 import com.example.data.linguistic.SasakLinguisticCatalog
 import com.example.data.model.LearningPathway
 import com.example.data.model.PathwayAvailability
 import com.example.data.model.PathwayCategory
 import com.example.data.model.PathwayProgressState
 import com.example.ui.components.LumiMascot
+import com.example.ui.components.LumiMood
 import com.example.ui.components.SalingoPrimaryButton
+import com.example.ui.components.SasakAudioPlayButton
 import com.example.ui.components.SectionHeaderTag
 import com.example.ui.components.TenunMotifStrip
 import com.example.ui.theme.DarkBurgundy
@@ -86,9 +91,17 @@ fun LanguageSelectionScreen(
     currentActivePathwayId: String,
     allProgress: Map<String, PathwayProgressState>,
     canNavigateBack: Boolean,
+    resolvePathwayAudio: (String) -> AudioAsset? = { null },
     onNavigateBack: () -> Unit,
     onConfirmPathway: (String) -> Unit
 ) {
+    val sfx = LocalSalingoSfx.current
+    val learningAudio = LocalLearningAudio.current
+
+    DisposableEffect(Unit) {
+        onDispose { learningAudio?.stop() }
+    }
+
     var pendingPathwayId by rememberSaveable(currentActivePathwayId) {
         mutableStateOf(
             if (currentActivePathwayId == SasakLinguisticCatalog.PATHWAY_LAINNYA) {
@@ -149,6 +162,7 @@ fun LanguageSelectionScreen(
                         ) {
                             LumiMascot(
                                 size = 96.dp,
+                                mood = LumiMood.WELCOMING,
                                 animateFloat = true,
                                 contentDescription = "LUMI memandu pemilihan bahasa Sasak"
                             )
@@ -177,13 +191,16 @@ fun LanguageSelectionScreen(
                 itemsIndexed(pathways, key = { _, item -> item.id }) { index, pathway ->
                     val isSelected = pendingPathwayId == pathway.id
                     val progress = allProgress[pathway.id]
+                    val previewAudio = resolvePathwayAudio(pathway.id)
                     PathwayOptionCard(
                         index = index + 1,
                         pathway = pathway,
                         isSelected = isSelected,
                         completedLevelsCount = progress?.completedLevelIds?.size ?: 0,
+                        previewAudio = previewAudio,
                         onSelect = {
                             if (pathway.isSelectable) {
+                                sfx?.playOptionSelect()
                                 pendingPathwayId = pathway.id
                             }
                         }
@@ -236,6 +253,7 @@ private fun PathwayOptionCard(
     pathway: LearningPathway,
     isSelected: Boolean,
     completedLevelsCount: Int,
+    previewAudio: AudioAsset?,
     onSelect: () -> Unit
 ) {
     val borderColor by animateColorAsState(
@@ -384,12 +402,12 @@ private fun PathwayOptionCard(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                if (!pathway.hasVerifiedAudioPreview) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.VolumeOff,
-                                        contentDescription = "Audio penutur asli belum tersedia",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                                        modifier = Modifier.size(18.dp)
+                                if (previewAudio != null) {
+                                    Spacer(Modifier.width(8.dp))
+                                    SasakAudioPlayButton(
+                                        asset = previewAudio,
+                                        compact = true,
+                                        testTag = "pathway_audio_${pathway.id}"
                                     )
                                 }
                             }

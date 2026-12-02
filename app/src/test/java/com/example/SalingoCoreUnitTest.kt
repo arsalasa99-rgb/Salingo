@@ -1,5 +1,11 @@
 package com.example
 
+import com.example.audio.audio_metadata.AudioAsset
+import com.example.audio.audio_metadata.AudioPlaybackSpeed
+import com.example.audio.audio_metadata.AudioValidationStatus
+import com.example.audio.audio_metadata.SupportedAudioFormats
+import com.example.audio.audio_repository.AudioRepository
+import com.example.audio.audio_settings.AudioSettingsState
 import com.example.data.linguistic.CurriculumCatalog
 import com.example.data.linguistic.DictionaryImportExport
 import com.example.data.linguistic.SasakLinguisticCatalog
@@ -10,6 +16,7 @@ import com.example.data.model.ValidationStatus
 import com.example.data.repository.SalingoRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -101,5 +108,116 @@ class SalingoCoreUnitTest {
         assertEquals(ValidationStatus.VERIFIED, parsed[0].validationStatus)
         assertEquals(ValidationStatus.NEEDS_VERIFICATION, parsed[1].validationStatus)
         assertEquals("kelaq", parsed[1].originalVocabulary)
+    }
+
+    @Test
+    fun `supported audio formats validate mp3 wav m4a ogg and format duration cleanly`() {
+        assertTrue(SupportedAudioFormats.isSupported("sugeng_rauh.mp3", "audio/mpeg"))
+        assertTrue(SupportedAudioFormats.isSupported("tampi_asih.WAV", "audio/wav"))
+        assertTrue(SupportedAudioFormats.isSupported("silaq.m4a", "audio/mp4"))
+        assertTrue(SupportedAudioFormats.isSupported("bale.ogg", "audio/ogg"))
+        assertFalse(SupportedAudioFormats.isSupported("document.pdf", "application/pdf"))
+        assertFalse(SupportedAudioFormats.isSupported("image.png", "image/png"))
+
+        assertEquals("0:00", SupportedAudioFormats.formatDuration(0L))
+        assertEquals("0:04", SupportedAudioFormats.formatDuration(4500L))
+        assertEquals("1:05", SupportedAudioFormats.formatDuration(65_000L))
+        assertEquals(listOf("0.75x", "1x", "1.25x"), AudioPlaybackSpeed.entries.map { it.label })
+    }
+
+    @Test
+    fun `audio resolver prioritizes verified native audio and excludes missing files`() {
+        val tempAudio = AudioAsset(
+            id = "aud_temp",
+            title = "Sugeng Rauh",
+            fileName = "temp.wav",
+            storedFilePath = "/valid/temp.wav",
+            mimeType = "audio/wav",
+            vocabularyEntryId = "ntb_001",
+            lessonId = "ngeno_u1_l1",
+            pathwayId = SasakLinguisticCatalog.PATHWAY_NGENO_NGENE,
+            validationStatus = AudioValidationStatus.TEMPORARY_UNVERIFIED
+        )
+        val verifiedAudio = AudioAsset(
+            id = "aud_verified",
+            title = "Sugeng Rauh",
+            fileName = "native.mp3",
+            storedFilePath = "/valid/native.mp3",
+            mimeType = "audio/mpeg",
+            vocabularyEntryId = "ntb_001",
+            lessonId = "ngeno_u1_l1",
+            pathwayId = SasakLinguisticCatalog.PATHWAY_NGENO_NGENE,
+            validationStatus = AudioValidationStatus.VERIFIED_NATIVE
+        )
+        val missingFileAudio = AudioAsset(
+            id = "aud_missing",
+            title = "Tabeq",
+            fileName = "missing.ogg",
+            storedFilePath = "/missing/missing.ogg",
+            mimeType = "audio/ogg",
+            vocabularyEntryId = "ntb_002",
+            pathwayId = SasakLinguisticCatalog.PATHWAY_BASA_ALUS,
+            validationStatus = AudioValidationStatus.VERIFIED_NATIVE
+        )
+
+        val assets = listOf(tempAudio, verifiedAudio, missingFileAudio)
+        val playability: (AudioAsset) -> Boolean = { it.storedFilePath.startsWith("/valid/") }
+
+        val resolvedVocab = AudioRepository.resolveForVocabulary(
+            assets = assets,
+            entryId = "ntb_001",
+            vocabDisplayForm = "Sugeng Rauh",
+            isFilePlayable = playability
+        )
+        assertEquals("aud_verified", resolvedVocab?.id)
+
+        val missingVocab = AudioRepository.resolveForVocabulary(
+            assets = assets,
+            entryId = "ntb_002",
+            vocabDisplayForm = "Tabeq",
+            isFilePlayable = playability
+        )
+        assertNull(missingVocab)
+
+        val resolvedExercise = AudioRepository.resolveForExercise(
+            assets = assets,
+            lessonId = "ngeno_u1_l1",
+            highlightText = "Sugeng rauh leq Lombok",
+            correctAnswer = "Selamat datang",
+            isFilePlayable = playability
+        )
+        assertEquals("aud_verified", resolvedExercise?.id)
+
+        val resolvedPathway = AudioRepository.resolveForPathway(
+            assets = assets,
+            pathwayId = SasakLinguisticCatalog.PATHWAY_NGENO_NGENE,
+            isFilePlayable = playability
+        )
+        assertEquals("aud_verified", resolvedPathway?.id)
+        assertNull(
+            AudioRepository.resolveForPathway(
+                assets = assets,
+                pathwayId = SasakLinguisticCatalog.PATHWAY_BASA_ALUS,
+                isFilePlayable = playability
+            )
+        )
+    }
+
+    @Test
+    fun `audio settings keep sound effects learning audio and vibration independent`() {
+        val defaultSettings = AudioSettingsState()
+        assertTrue(defaultSettings.soundEffectsEnabled)
+        assertTrue(defaultSettings.learningAudioEnabled)
+        assertTrue(defaultSettings.vibrationFeedbackEnabled)
+
+        val mutedSfxOnly = defaultSettings.copy(soundEffectsEnabled = false)
+        assertFalse(mutedSfxOnly.soundEffectsEnabled)
+        assertTrue(mutedSfxOnly.learningAudioEnabled)
+        assertTrue(mutedSfxOnly.vibrationFeedbackEnabled)
+
+        val mutedLearningOnly = defaultSettings.copy(learningAudioEnabled = false)
+        assertTrue(mutedLearningOnly.soundEffectsEnabled)
+        assertFalse(mutedLearningOnly.learningAudioEnabled)
+        assertTrue(mutedLearningOnly.vibrationFeedbackEnabled)
     }
 }
