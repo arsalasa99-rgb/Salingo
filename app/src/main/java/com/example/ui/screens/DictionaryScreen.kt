@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,7 +34,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.FilterListOff
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.RecordVoiceOver
@@ -147,6 +155,7 @@ fun DictionaryScreen(
 ) {
     var selectedEntry by remember { mutableStateOf<DictionaryEntry?>(null) }
     var showImportDialog by remember { mutableStateOf(false) }
+    var filtersExpanded by rememberSaveable { mutableStateOf(false) }
     val listState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val learningAudio = LocalLearningAudio.current
     val sfx = LocalSalingoSfx.current
@@ -159,15 +168,18 @@ fun DictionaryScreen(
     val entries = searchResult.entries
     val totalIndexed = stats.totalIndexedEntries.coerceAtLeast(searchResult.totalMatches)
 
-    val hasActiveFilters = filter.query.isNotBlank() ||
-        filter.selectedPathwayId != null ||
-        filter.unmappedOnly ||
-        filter.selectedRegister != null ||
-        filter.selectedPosCode != null ||
-        filter.selectedSourceId != null ||
-        filter.selectedValidationFilter != null ||
-        filter.onlyWithAudio ||
+    val activeFilterCount = listOf(
+        filter.selectedPathwayId != null,
+        filter.unmappedOnly,
+        filter.selectedRegister != null,
+        filter.selectedPosCode != null,
+        filter.selectedSourceId != null,
+        filter.selectedValidationFilter != null,
+        filter.onlyWithAudio,
         filter.direction != SearchDirection.ALL
+    ).count { it }
+
+    val hasActiveFilters = filter.query.isNotBlank() || activeFilterCount > 0
 
     Column(
         modifier = Modifier
@@ -177,15 +189,15 @@ fun DictionaryScreen(
             .imePadding()
             .testTag("dictionary_screen")
     ) {
-        // Header with Search Bar
+        // Compact Header with Search Bar + Manual Filter Toggle
         Surface(
             color = DarkBurgundy,
-            shadowElevation = 4.dp
+            shadowElevation = 3.dp
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -195,20 +207,64 @@ fun DictionaryScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = stringResource(R.string.dictionary_title),
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.ExtraBold,
-                            color = WarmIvory
+                            color = WarmIvory,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Big Database Kamus Sasak • ${nf.format(totalIndexed)} entri luring",
+                            text = "${nf.format(totalIndexed)} entri luring • Big Database Sasak",
                             style = MaterialTheme.typography.labelSmall,
                             color = TenunGold
                         )
                     }
+
+                    // Manual Filter Expand/Collapse Pill
+                    Surface(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 38.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable {
+                                sfx?.playSheetToggle()
+                                filtersExpanded = !filtersExpanded
+                            }
+                            .testTag("dictionary_filter_toggle"),
+                        shape = RoundedCornerShape(50),
+                        color = if (filtersExpanded || activeFilterCount > 0) TenunGold else SoftBurgundy,
+                        border = BorderStroke(1.dp, TenunGold.copy(alpha = 0.65f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FilterList,
+                                contentDescription = "Buka atau tutup filter kamus",
+                                tint = if (filtersExpanded || activeFilterCount > 0) DarkBurgundy else WarmIvory,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (activeFilterCount > 0) "Filter ($activeFilterCount)" else "Filter",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (filtersExpanded || activeFilterCount > 0) DarkBurgundy else WarmIvory
+                            )
+                            Icon(
+                                imageVector = if (filtersExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = if (filtersExpanded || activeFilterCount > 0) DarkBurgundy else WarmIvory,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.width(4.dp))
                     IconButton(
                         onClick = { showImportDialog = true },
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(42.dp)
                             .testTag("dictionary_import_button")
                     ) {
                         Icon(
@@ -219,7 +275,7 @@ fun DictionaryScreen(
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(8.dp))
 
                 OutlinedTextField(
                     value = filter.query,
@@ -227,7 +283,7 @@ fun DictionaryScreen(
                     placeholder = {
                         Text(
                             text = stringResource(R.string.dictionary_search_hint),
-                            style = MaterialTheme.typography.bodyMedium
+                            style = MaterialTheme.typography.bodySmall
                         )
                     },
                     leadingIcon = {
@@ -241,7 +297,7 @@ fun DictionaryScreen(
                         }
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = WarmIvory,
                         unfocusedContainerColor = WarmIvory,
@@ -254,9 +310,6 @@ fun DictionaryScreen(
                         .fillMaxWidth()
                         .testTag("dictionary_search_input")
                 )
-
-                Spacer(Modifier.height(10.dp))
-                TenunMotifStrip(color = TenunGold.copy(alpha = 0.4f), height = 8.dp)
             }
         }
 
@@ -288,8 +341,14 @@ fun DictionaryScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(MaterialTheme.colorScheme.surface)
-                            .padding(top = 8.dp, bottom = 6.dp)
+                            .padding(top = 4.dp, bottom = 4.dp)
                     ) {
+                        AnimatedVisibility(
+                            visible = filtersExpanded,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            Column(modifier = Modifier.padding(top = 4.dp)) {
                         // Row 1: Search Direction + Speech Register
                         Row(
                             modifier = Modifier
@@ -443,6 +502,8 @@ fun DictionaryScreen(
                                 )
                             }
                         }
+                            }
+                        } // End AnimatedVisibility filtersExpanded
 
                         // Results count + Clear filters
                         Row(
@@ -807,6 +868,14 @@ private fun DictionaryDetailSheet(
         DetailMetaRow(
             "Status Pemetaan",
             if (entry.isUnmapped) "Belum Terpetakan (tidak masuk latihan dialek)" else "Terpetakan (${entry.pathwayIds.size} jalur)"
+        )
+        DetailMetaRow(
+            "Asal Klasifikasi",
+            when (entry.classificationOrigin) {
+                "SOURCE_ORIGINAL" -> "Klasifikasi Asli Sumber"
+                "PROVISIONAL_HEURISTIC" -> "Pemetaan Sementara (Kamus Rujukan)"
+                else -> "Belum Terpetakan"
+            }
         )
 
         if (entry.rawEntryText.isNotBlank()) {

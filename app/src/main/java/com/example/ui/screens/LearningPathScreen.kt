@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -9,6 +10,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -44,6 +49,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HourglassTop
@@ -54,6 +61,7 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -90,6 +98,7 @@ import com.example.audio.audio_player.LocalSalingoSfx
 import com.example.data.model.CurriculumLevel
 import com.example.data.model.CurriculumSection
 import com.example.data.model.CurriculumUnit
+import com.example.data.model.LearningHistoryItem
 import com.example.data.model.LearningPathway
 import com.example.data.model.NodeType
 import com.example.data.model.PathwayProgressState
@@ -99,7 +108,9 @@ import com.example.ui.components.LumiMood
 import com.example.ui.components.SalingoPrimaryButton
 import com.example.ui.components.SectionHeaderTag
 import com.example.ui.components.StreakBadgePill
+import com.example.ui.components.StreakDetailModal
 import com.example.ui.components.TenunMotifStrip
+import com.example.ui.theme.SageGreenSoft
 import com.example.ui.theme.CorrectGreen
 import com.example.ui.theme.CorrectGreenContainer
 import com.example.ui.theme.DarkBurgundy
@@ -123,12 +134,15 @@ fun LearningPathScreen(
     sections: List<CurriculumSection>,
     progress: PathwayProgressState,
     streak: StreakInfo,
+    recentHistory: List<LearningHistoryItem> = emptyList(),
     onSwitchPathwayClick: () -> Unit,
     onOpenGuidebook: (unitId: String) -> Unit,
     onStartLevel: (levelId: String) -> Unit,
     onOpenProfileStreak: () -> Unit
 ) {
     var selectedNode by remember { mutableStateOf<Pair<CurriculumUnit, CurriculumLevel>?>(null) }
+    var headerExpanded by rememberSaveable { mutableStateOf(false) }
+    var showStreakModal by remember { mutableStateOf(false) }
     val pathListState = rememberSaveable(activePathway.id, saver = LazyListState.Saver) { LazyListState() }
     val sfx = LocalSalingoSfx.current
 
@@ -158,27 +172,27 @@ fun LearningPathScreen(
             .statusBarsPadding()
             .testTag("learning_path_screen")
     ) {
-        // Sticky Top Status Header (Pathway + Progress + Streak)
+        // Compact Collapsible Top Status Header
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 2.dp,
-            shadowElevation = 3.dp
+            shadowElevation = 2.dp
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Pathway Switcher Pill
+                    // Compact Pathway Switcher Pill
                     Surface(
                         modifier = Modifier
-                            .weight(1f, fill = false)
-                            .defaultMinSize(minHeight = 44.dp)
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 40.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .clickable {
                                 sfx?.playButtonTap()
@@ -187,78 +201,135 @@ fun LearningPathScreen(
                             .testTag("pathway_switcher_button"),
                         shape = RoundedCornerShape(14.dp),
                         color = DarkBurgundy,
-                        border = BorderStroke(1.dp, TenunGold.copy(alpha = 0.6f))
+                        border = BorderStroke(1.dp, TenunGold.copy(alpha = 0.65f))
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.AutoAwesome,
                                 contentDescription = null,
                                 tint = TenunGold,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(16.dp)
                             )
-                            Spacer(Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f, fill = false)) {
-                                Text(
-                                    text = activePathway.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = WarmIvory,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = activePathway.category.labelId,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = TenunGold.copy(alpha = 0.9f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                text = activePathway.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = WarmIvory,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
                             Icon(
                                 imageVector = Icons.Rounded.KeyboardArrowDown,
                                 contentDescription = "Ganti jalur belajar",
-                                tint = WarmIvory,
-                                modifier = Modifier.size(20.dp)
+                                tint = TenunGold,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
 
-                    Spacer(Modifier.width(10.dp))
-
+                    // 3D Streak Pill -> Opens Streak Calendar & Milestone Modal
                     StreakBadgePill(
                         currentStreak = streak.currentStreak,
-                        onClick = onOpenProfileStreak,
+                        onClick = { showStreakModal = true },
                         modifier = Modifier.testTag("home_streak_badge")
                     )
+
+                    // Manual Header Expand/Collapse Toggle
+                    IconButton(
+                        onClick = {
+                            sfx?.playSheetToggle()
+                            headerExpanded = !headerExpanded
+                        },
+                        modifier = Modifier
+                            .size(40.dp)
+                            .testTag("learning_path_header_toggle")
+                    ) {
+                        Icon(
+                            imageVector = if (headerExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (headerExpanded) "Sembunyikan progres header" else "Tampilkan progres header",
+                            tint = SoftBurgundy
+                        )
+                    }
                 }
 
-                Spacer(Modifier.height(10.dp))
-
-                // Compact overall progress bar
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                // Thin hairline progress indicator even when collapsed
+                if (!headerExpanded) {
+                    Spacer(Modifier.height(5.dp))
                     LinearProgressIndicator(
                         progress = { animatedPathProgress },
                         modifier = Modifier
-                            .weight(1f)
-                            .height(8.dp)
+                            .fillMaxWidth()
+                            .height(4.dp)
                             .clip(RoundedCornerShape(50)),
                         color = TenunGold,
-                        trackColor = DustyRose
+                        trackColor = DustyRose.copy(alpha = 0.65f)
                     )
-                    Text(
-                        text = "$completedCount/${allLevels.size} level • $validatedCount aktif",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                }
+
+                // Manually expandable secondary header drawer
+                AnimatedVisibility(
+                    visible = headerExpanded,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    Column(modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            LinearProgressIndicator(
+                                progress = { animatedPathProgress },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(50)),
+                                color = TenunGold,
+                                trackColor = DustyRose
+                            )
+                            Text(
+                                text = "$completedCount/${allLevels.size} level • $validatedCount aktif",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            LumiMascot(
+                                size = 50.dp,
+                                mood = if (completedCount == 0) LumiMood.WELCOMING else LumiMood.ENCOURAGING,
+                                animateFloat = true,
+                                contentDescription = "LUMI mendampingi jalur belajarmu"
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (completedCount == 0) {
+                                        "Sugeng rauh! Yuk mulai dari Level 1."
+                                    } else {
+                                        "Kerja bagus! $completedCount level sudah kamu kuasai."
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = DarkBurgundy
+                                )
+                                Text(
+                                    text = "${activePathway.category.labelId} • Ketuk lingkaran peta untuk belajar.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -275,44 +346,9 @@ fun LearningPathScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 600.dp),
-                contentPadding = PaddingValues(top = 12.dp, bottom = 56.dp),
+                contentPadding = PaddingValues(top = 10.dp, bottom = 56.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Friendly LUMI companion greeting near the learning-path header
-                item(key = "lumi_path_companion") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        LumiMascot(
-                            size = 62.dp,
-                            mood = LumiMood.WELCOMING,
-                            animateFloat = true,
-                            contentDescription = "LUMI mendampingi jalur belajarmu"
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (completedCount == 0) {
-                                    "Sugeng rauh! Yuk mulai dari Level 1."
-                                } else {
-                                    "Kerja bagus! $completedCount level sudah kamu kuasai."
-                                },
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = DarkBurgundy
-                            )
-                            Text(
-                                text = "Ketuk lingkaran pada peta jalur untuk memulai atau mengulang latihan.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
                 sections.forEach { section ->
                     item(key = "section_${section.id}") {
                         SectionBannerCard(
@@ -325,6 +361,7 @@ fun LearningPathScreen(
                         item(key = "unit_header_${unit.id}") {
                             UnitHeaderCard(
                                 unit = unit,
+                                sectionNumber = section.sectionNumber,
                                 completedLevelIds = progress.completedLevelIds,
                                 onOpenGuidebook = {
                                     sfx?.playButtonTap()
@@ -356,6 +393,14 @@ fun LearningPathScreen(
                 }
             }
         }
+    }
+
+    if (showStreakModal) {
+        StreakDetailModal(
+            streakInfo = streak,
+            recentHistory = recentHistory,
+            onDismiss = { showStreakModal = false }
+        )
     }
 
     // Node Detail Bottom Sheet
@@ -420,6 +465,11 @@ private fun SectionBannerCard(
         else -> listOf(Color(0xFF4A2535), TenunGoldDark)
     }
 
+    val backdropRes = when (section.sectionNumber) {
+        2 -> R.drawable.img_lombok_landscape_1796245794083
+        else -> R.drawable.img_rinjani_sasak_backdrop
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -427,18 +477,18 @@ private fun SectionBannerCard(
             .clip(RoundedCornerShape(24.dp))
     ) {
         Image(
-            painter = painterResource(id = R.drawable.img_lombok_landscape_1796245794083),
+            painter = painterResource(id = backdropRes),
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            alpha = 0.24f,
+            alpha = 0.34f,
             modifier = Modifier.matchParentSize()
         )
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .background(Brush.horizontalGradient(gradientColors.map { it.copy(alpha = 0.90f) }))
+                .background(Brush.horizontalGradient(gradientColors.map { it.copy(alpha = 0.86f) }))
         )
-        Column(modifier = Modifier.padding(18.dp)) {
+        Column(modifier = Modifier.padding(16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -456,20 +506,22 @@ private fun SectionBannerCard(
                     fontWeight = FontWeight.Bold
                 )
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             Text(
                 text = section.cefrInspiredTarget,
                 style = MaterialTheme.typography.labelSmall,
                 color = TenunGoldSoft
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(3.dp))
             Text(
                 text = section.description,
                 style = MaterialTheme.typography.bodySmall,
-                color = WarmIvory.copy(alpha = 0.94f)
+                color = WarmIvory.copy(alpha = 0.94f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(10.dp))
-            TenunMotifStrip(color = TenunGold.copy(alpha = 0.45f), height = 10.dp)
+            Spacer(Modifier.height(8.dp))
+            TenunMotifStrip(color = TenunGold.copy(alpha = 0.45f), height = 8.dp)
         }
     }
 }
@@ -477,34 +529,60 @@ private fun SectionBannerCard(
 @Composable
 private fun UnitHeaderCard(
     unit: CurriculumUnit,
+    sectionNumber: Int,
     completedLevelIds: Set<String>,
     onOpenGuidebook: () -> Unit
 ) {
     val doneCount = unit.levels.count { it.id in completedLevelIds }
-    val bgColor = if (unit.isContentValidated) {
-        MaterialTheme.colorScheme.surfaceContainerLowest
-    } else {
-        MaterialTheme.colorScheme.surfaceContainer
+    val (bgColor, borderColor, accentStrip) = when {
+        !unit.isContentValidated -> Triple(
+            MaterialTheme.colorScheme.surfaceContainer,
+            DustyRose,
+            DustyRoseDark
+        )
+        sectionNumber == 2 -> Triple(
+            SageGreenSoft.copy(alpha = 0.35f),
+            SageGreen.copy(alpha = 0.65f),
+            SageGreenDark
+        )
+        sectionNumber == 3 -> Triple(
+            DustyRose.copy(alpha = 0.32f),
+            SoftBurgundy.copy(alpha = 0.55f),
+            DarkBurgundy
+        )
+        else -> Triple(
+            MaterialTheme.colorScheme.surfaceContainerLowest,
+            TenunGold.copy(alpha = 0.65f),
+            TenunGold
+        )
     }
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 12.dp),
         color = bgColor,
-        border = BorderStroke(
-            width = 1.5.dp,
-            color = if (unit.isContentValidated) TenunGold.copy(alpha = 0.55f) else DustyRose
-        ),
-        tonalElevation = 1.dp
+        border = BorderStroke(width = 1.5.dp, color = borderColor),
+        shadowElevation = if (unit.isContentValidated) 2.dp else 0.dp
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // Layered vertical Sasak accent bar
+            Box(
+                modifier = Modifier
+                    .width(6.dp)
+                    .height(88.dp)
+                    .background(accentStrip)
+            )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
             Column(modifier = Modifier.weight(1f)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -592,6 +670,7 @@ private fun UnitHeaderCard(
                     )
                 }
             }
+            }
         }
     }
 }
@@ -658,33 +737,46 @@ private fun WindingUnitPathCanvas(
             }
         }
 
-        // Occasional borderless transparent LUMI companion tucked along the open curve space
+        // Contextual LUMI companion pose tucked along the open curve space
         if (showLumiMascot && unit.isContentValidated) {
             val lumiOnLeft = unitIndex % 2 == 0
+            val unitCompleted = unit.levels.isNotEmpty() && unit.levels.all { it.id in progress.completedLevelIds }
+            val contextualMood = when {
+                unitCompleted -> LumiMood.CELEBRATING
+                unit.unitNumber == 1 -> LumiMood.WELCOMING
+                unit.unitNumber % 3 == 0 -> LumiMood.STUDYING
+                else -> LumiMood.ENCOURAGING
+            }
+            val caption = when {
+                unitCompleted -> "Tuntas!"
+                unit.unitNumber == 1 -> "Sugeng rauh!"
+                unit.unitNumber % 3 == 0 -> "Yuk simak!"
+                else -> "Solah!"
+            }
             Column(
                 modifier = Modifier
                     .align(if (lumiOnLeft) Alignment.CenterStart else Alignment.CenterEnd)
-                    .padding(horizontal = 6.dp)
-                    .offset(y = (-14).dp),
+                    .padding(horizontal = 4.dp)
+                    .offset(y = (-12).dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 LumiMascot(
-                    size = 74.dp,
-                    mood = LumiMood.ENCOURAGING,
+                    size = 82.dp,
+                    mood = contextualMood,
                     animateFloat = true,
                     contentDescription = "LUMI menyemangati belajarmu"
                 )
                 Spacer(Modifier.height(2.dp))
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = TenunGoldSoft,
-                    border = BorderStroke(1.dp, TenunGold.copy(alpha = 0.5f))
+                    color = if (unitCompleted) CorrectGreenContainer else TenunGoldSoft,
+                    border = BorderStroke(1.dp, if (unitCompleted) CorrectGreen else TenunGold.copy(alpha = 0.6f))
                 ) {
                     Text(
-                        text = if (unit.unitNumber == 1) "Semangat!" else "Solah!",
+                        text = caption,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.ExtraBold,
-                        color = DarkBurgundy,
+                        color = if (unitCompleted) CorrectGreen else DarkBurgundy,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }

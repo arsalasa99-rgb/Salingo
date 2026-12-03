@@ -29,9 +29,14 @@ object CurriculumCatalog {
             val isAlus = pathwayId == SasakLinguisticCatalog.PATHWAY_BASA_ALUS
             SasakLinguisticCatalog.dictionaryEntries
                 .filter { entry ->
+                    val registerOk = if (isAlus) {
+                        entry.speechRegister == SpeechRegister.ALUS
+                    } else {
+                        entry.speechRegister != SpeechRegister.ALUS && entry.speechRegister != SpeechRegister.KASAR
+                    }
                     entry.validationStatus == ValidationStatus.VERIFIED &&
                         pathwayId in entry.pathwayIds &&
-                        (!isAlus || entry.speechRegister == SpeechRegister.ALUS)
+                        registerOk
                 }
                 .map { entry ->
                     entry.copy(

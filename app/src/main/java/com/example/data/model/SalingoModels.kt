@@ -65,7 +65,8 @@ data class DictionaryEntry(
     val posCode: String = "",
     val mappingBasis: String = "",
     val isDialectSpecific: Boolean = false,
-    val themeTag: String = ""
+    val themeTag: String = "",
+    val classificationOrigin: String = "SOURCE_ORIGINAL"
 )
 
 data class DictionarySearchResult(

@@ -411,6 +411,17 @@ class SalingoViewModel(
         }
     }
 
+    fun logoutSession(isGoogleUser: Boolean) {
+        viewModelScope.launch {
+            repository.logoutSession()
+            _statusBanner.value = if (isGoogleUser) {
+                "Berhasil keluar dari akun Google. Akun, riwayat belajar, dan streak tetap tersimpan aman."
+            } else {
+                "Berhasil keluar dari sesi. Profil, riwayat belajar, dan streak tetap tersimpan aman."
+            }
+        }
+    }
+
     fun selectPathway(pathwayId: String) {
         val pathway = SasakLinguisticCatalog.pathwayById(pathwayId)
         if (!pathway.isSelectable) {
@@ -425,6 +436,28 @@ class SalingoViewModel(
     fun updateDisplayName(name: String) {
         viewModelScope.launch {
             repository.updateDisplayName(name)
+        }
+    }
+
+    fun updateProfile(
+        displayName: String,
+        localEmail: String,
+        dailyGoalMinutes: Int,
+        onResult: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.updateProfile(
+                displayName = displayName,
+                localEmail = localEmail,
+                dailyGoalMinutes = dailyGoalMinutes
+            )
+            result.onSuccess {
+                _statusBanner.value = "Profil berhasil diperbarui."
+                onResult(true)
+            }.onFailure { err ->
+                _statusBanner.value = err.message ?: "Gagal memperbarui profil."
+                onResult(false)
+            }
         }
     }
 

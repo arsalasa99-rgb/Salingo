@@ -113,7 +113,7 @@ class BigDictionaryDatabase private constructor(
         val extraRegisterClause = if (isAlusPathway) {
             "AND m.register_normalized = 'ALUS' AND e.speech_register = 'ALUS'"
         } else {
-            ""
+            "AND m.register_normalized NOT IN ('ALUS', 'KASAR') AND e.speech_register NOT IN ('ALUS', 'KASAR')"
         }
 
         val sql = """
@@ -122,7 +122,8 @@ class BigDictionaryDatabase private constructor(
                    e.example_sentence, e.example_translation, e.source_title, e.source_page,
                    e.validation_status, e.phonetic_note, e.source_id, e.extraction_quality,
                    e.printed_page, e.pdf_page, e.is_unmapped, e.pos_code,
-                   m.mapping_basis, m.is_dialect_specific, m.theme_tag, e.entry_origin
+                   m.mapping_basis, m.is_dialect_specific, m.theme_tag, e.entry_origin,
+                   COALESCE(m.classification_origin, 'SOURCE_ORIGINAL') AS classification_origin
             FROM entry_pathway_mappings m
             INNER JOIN entry_search_index e ON e.entry_id = m.entry_id
             WHERE m.pathway_id = ?
@@ -130,6 +131,7 @@ class BigDictionaryDatabase private constructor(
               AND e.is_unmapped = 0
               $extraRegisterClause
             ORDER BY
+              CASE WHEN COALESCE(m.classification_origin, 'SOURCE_ORIGINAL') = 'SOURCE_ORIGINAL' THEN 0 ELSE 1 END ASC,
               CASE WHEN e.entry_origin = 'CURATED' THEN 0 ELSE 1 END ASC,
               m.is_dialect_specific DESC,
               m.difficulty_tier ASC,
@@ -284,7 +286,12 @@ class BigDictionaryDatabase private constructor(
                    e.validation_status, e.phonetic_note, e.source_id, e.extraction_quality,
                    e.printed_page, e.pdf_page, e.is_unmapped, e.pos_code,
                    COALESCE(NULLIF(e.raw_entry_text, ''), d.raw_entry_text, '') AS full_raw_text,
-                   (SELECT GROUP_CONCAT(pm2.pathway_id, ',') FROM entry_pathway_mappings pm2 WHERE pm2.entry_id = e.entry_id) AS mapped_pathways
+                   (SELECT GROUP_CONCAT(pm2.pathway_id, ',') FROM entry_pathway_mappings pm2 WHERE pm2.entry_id = e.entry_id) AS mapped_pathways,
+                   (SELECT CASE
+                        WHEN EXISTS (SELECT 1 FROM entry_pathway_mappings pm3 WHERE pm3.entry_id = e.entry_id AND COALESCE(pm3.classification_origin, 'SOURCE_ORIGINAL') = 'SOURCE_ORIGINAL') THEN 'SOURCE_ORIGINAL'
+                        WHEN EXISTS (SELECT 1 FROM entry_pathway_mappings pm3 WHERE pm3.entry_id = e.entry_id AND pm3.classification_origin = 'PROVISIONAL_HEURISTIC') THEN 'PROVISIONAL_HEURISTIC'
+                        ELSE 'UNMAPPED'
+                    END) AS classification_origin
             FROM entry_search_index e
             LEFT JOIN dictionary_entries d ON d.entry_id = e.entry_id
             $whereSql
@@ -324,7 +331,12 @@ class BigDictionaryDatabase private constructor(
                        e.validation_status, e.phonetic_note, e.source_id, e.extraction_quality,
                        e.printed_page, e.pdf_page, e.is_unmapped, e.pos_code,
                        COALESCE(NULLIF(e.raw_entry_text, ''), d.raw_entry_text, '') AS full_raw_text,
-                       (SELECT GROUP_CONCAT(pm2.pathway_id, ',') FROM entry_pathway_mappings pm2 WHERE pm2.entry_id = e.entry_id) AS mapped_pathways
+                       (SELECT GROUP_CONCAT(pm2.pathway_id, ',') FROM entry_pathway_mappings pm2 WHERE pm2.entry_id = e.entry_id) AS mapped_pathways,
+                       (SELECT CASE
+                            WHEN EXISTS (SELECT 1 FROM entry_pathway_mappings pm3 WHERE pm3.entry_id = e.entry_id AND COALESCE(pm3.classification_origin, 'SOURCE_ORIGINAL') = 'SOURCE_ORIGINAL') THEN 'SOURCE_ORIGINAL'
+                            WHEN EXISTS (SELECT 1 FROM entry_pathway_mappings pm3 WHERE pm3.entry_id = e.entry_id AND pm3.classification_origin = 'PROVISIONAL_HEURISTIC') THEN 'PROVISIONAL_HEURISTIC'
+                            ELSE 'UNMAPPED'
+                        END) AS classification_origin
                 FROM entry_search_index e
                 LEFT JOIN dictionary_entries d ON d.entry_id = e.entry_id
                 WHERE e.entry_id IN ($placeholders)
@@ -364,7 +376,8 @@ class BigDictionaryDatabase private constructor(
             posCode = c.getString(19).orEmpty(),
             mappingBasis = c.getString(20).orEmpty(),
             isDialectSpecific = c.getInt(21) == 1,
-            themeTag = c.getString(22).orEmpty()
+            themeTag = c.getString(22).orEmpty(),
+            classificationOrigin = c.getString(24).orEmpty().ifBlank { "SOURCE_ORIGINAL" }
         )
     }
 
@@ -392,7 +405,8 @@ class BigDictionaryDatabase private constructor(
             pdfPage = if (c.isNull(17)) null else c.getInt(17),
             isUnmapped = c.getInt(18) == 1,
             posCode = c.getString(19).orEmpty(),
-            rawEntryText = c.getString(20).orEmpty()
+            rawEntryText = c.getString(20).orEmpty(),
+            classificationOrigin = c.getString(22).orEmpty().ifBlank { "UNMAPPED" }
         )
     }
 
@@ -414,7 +428,7 @@ class BigDictionaryDatabase private constructor(
 
     companion object {
         private const val ASSET_PATH = "databases/salingo_dictionary.sqlite"
-        private const val INSTALLED_DB_NAME = "salingo_dictionary_v2.sqlite"
+        private const val INSTALLED_DB_NAME = "salingo_dictionary_v3.sqlite"
 
         @Volatile
         private var INSTANCE: BigDictionaryDatabase? = null
@@ -436,6 +450,10 @@ class BigDictionaryDatabase private constructor(
         }
 
         private fun ensureAssetCopied(context: Context): File {
+            // Remove older v2 copy if present so updated dialect isolation schema is used immediately
+            context.getDatabasePath("salingo_dictionary_v2.sqlite").let { oldFile ->
+                if (oldFile.exists()) oldFile.delete()
+            }
             val targetFile = context.getDatabasePath(INSTALLED_DB_NAME)
             if (targetFile.exists() && targetFile.length() > 1_000_000L) {
                 return targetFile

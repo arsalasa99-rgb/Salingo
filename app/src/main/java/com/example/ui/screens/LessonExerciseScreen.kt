@@ -1176,7 +1176,7 @@ private fun LessonCompletionCelebrationScreen(
                     Spacer(Modifier.height(8.dp))
                     LumiMascot(
                         size = 188.dp,
-                        mood = LumiMood.CELEBRATING,
+                        mood = if (isUnitComplete) LumiMood.UNIT_COMPLETE else LumiMood.CELEBRATING,
                         animatePopIn = true,
                         animateFloat = true,
                         showGroundShadow = true,
@@ -1270,11 +1270,11 @@ private fun CompletionStatCard(
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (showFlame) {
-                    Icon(
-                        imageVector = Icons.Rounded.LocalFireDepartment,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(22.dp)
+                    Image(
+                        painter = painterResource(id = R.drawable.img_streak_3d_flame),
+                        contentDescription = "Ikon api streak 3D",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(28.dp)
                     )
                     Spacer(Modifier.width(4.dp))
                 }

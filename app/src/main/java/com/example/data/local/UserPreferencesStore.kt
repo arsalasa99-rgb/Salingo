@@ -22,7 +22,9 @@ data class UserPrefsSnapshot(
     val hasSelectedPathway: Boolean = false,
     val displayName: String = "Pembelajar Sasak",
     val localEmail: String = "",
+    val dailyGoalMinutes: Int = 10,
     val isGuestMode: Boolean = true,
+    val isSignedOutSession: Boolean = false,
     val activePathwayId: String = SasakLinguisticCatalog.PATHWAY_NGENO_NGENE,
     val selectedPathwayIds: Set<String> = emptySet(),
     val streak: StreakInfo = StreakInfo(),
@@ -46,7 +48,9 @@ class UserPreferencesStore(private val context: Context) {
         val HAS_SELECTED_PATHWAY = booleanPreferencesKey("has_selected_pathway")
         val DISPLAY_NAME = stringPreferencesKey("display_name")
         val LOCAL_EMAIL = stringPreferencesKey("local_email")
+        val DAILY_GOAL_MINUTES = intPreferencesKey("daily_goal_minutes")
         val IS_GUEST_MODE = booleanPreferencesKey("is_guest_mode")
+        val IS_SIGNED_OUT_SESSION = booleanPreferencesKey("is_signed_out_session")
         val ACTIVE_PATHWAY_ID = stringPreferencesKey("active_pathway_id")
         val SELECTED_PATHWAY_IDS = stringSetPreferencesKey("selected_pathway_ids")
         val CURRENT_STREAK = intPreferencesKey("current_streak")
@@ -64,7 +68,9 @@ class UserPreferencesStore(private val context: Context) {
             hasSelectedPathway = prefs[Keys.HAS_SELECTED_PATHWAY] ?: false,
             displayName = prefs[Keys.DISPLAY_NAME] ?: "Pembelajar Sasak",
             localEmail = prefs[Keys.LOCAL_EMAIL] ?: "",
+            dailyGoalMinutes = (prefs[Keys.DAILY_GOAL_MINUTES] ?: 10).coerceIn(5, 60),
             isGuestMode = prefs[Keys.IS_GUEST_MODE] ?: true,
+            isSignedOutSession = prefs[Keys.IS_SIGNED_OUT_SESSION] ?: false,
             activePathwayId = prefs[Keys.ACTIVE_PATHWAY_ID] ?: SasakLinguisticCatalog.PATHWAY_NGENO_NGENE,
             selectedPathwayIds = prefs[Keys.SELECTED_PATHWAY_IDS] ?: emptySet(),
             streak = StreakInfo(
@@ -86,8 +92,11 @@ class UserPreferencesStore(private val context: Context) {
     ) {
         context.salingoDataStore.edit { prefs ->
             prefs[Keys.HAS_COMPLETED_ONBOARDING] = true
+            prefs[Keys.IS_SIGNED_OUT_SESSION] = false
             prefs[Keys.DISPLAY_NAME] = displayName.trim().ifBlank { "Pembelajar Sasak" }.take(80)
-            prefs[Keys.LOCAL_EMAIL] = localEmail.trim()
+            if (localEmail.isNotBlank() || !isGuest) {
+                prefs[Keys.LOCAL_EMAIL] = localEmail.trim().take(120)
+            }
             prefs[Keys.IS_GUEST_MODE] = isGuest
         }
     }
@@ -104,6 +113,18 @@ class UserPreferencesStore(private val context: Context) {
     suspend fun updateDisplayName(name: String) {
         context.salingoDataStore.edit { prefs ->
             prefs[Keys.DISPLAY_NAME] = name.trim().ifBlank { "Pembelajar Sasak" }.take(80)
+        }
+    }
+
+    suspend fun updateProfile(
+        displayName: String,
+        localEmail: String,
+        dailyGoalMinutes: Int
+    ) {
+        context.salingoDataStore.edit { prefs ->
+            prefs[Keys.DISPLAY_NAME] = displayName.trim().take(80)
+            prefs[Keys.LOCAL_EMAIL] = localEmail.trim().take(120)
+            prefs[Keys.DAILY_GOAL_MINUTES] = dailyGoalMinutes.coerceIn(5, 60)
         }
     }
 
@@ -141,6 +162,17 @@ class UserPreferencesStore(private val context: Context) {
 
     suspend fun markSignedOutToGuest() {
         context.salingoDataStore.edit { prefs ->
+            prefs[Keys.IS_GUEST_MODE] = true
+        }
+    }
+
+    /**
+     * Ends the current active login session so the app returns cleanly to the welcome/login flow
+     * without deleting ANY user account metadata, learning history, streak, or pathway progress.
+     */
+    suspend fun markSessionLoggedOut() {
+        context.salingoDataStore.edit { prefs ->
+            prefs[Keys.IS_SIGNED_OUT_SESSION] = true
             prefs[Keys.IS_GUEST_MODE] = true
         }
     }

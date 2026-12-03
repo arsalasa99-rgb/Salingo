@@ -264,26 +264,34 @@ object DialectAwareLearningEngine {
 
         // Defense-in-depth strict linguistic filter:
         // 1. Exclude unmapped entries unconditionally.
-        // 2. For Basa Sasak Alus, strictly keep ONLY SpeechRegister.ALUS entries!
+        // 2. For Basa Sasak Alus, strictly keep ONLY SpeechRegister.ALUS entries.
+        // 3. For the 5 regional dialects, strictly EXCLUDE SpeechRegister.ALUS and KASAR entries!
         val cleanPool = pathwayEntries.filter { entry ->
+            val registerAllowed = if (isAlusPathway) {
+                entry.speechRegister == SpeechRegister.ALUS
+            } else {
+                entry.speechRegister != SpeechRegister.ALUS && entry.speechRegister != SpeechRegister.KASAR
+            }
             !entry.isUnmapped &&
                 entry.normalizedDisplayForm.isNotBlank() &&
                 entry.indonesianMeaning.isNotBlank() &&
-                (!isAlusPathway || entry.speechRegister == SpeechRegister.ALUS)
+                registerAllowed
         }.distinctBy { it.normalizedDisplayForm.lowercase().trim() to it.indonesianMeaning.lowercase().trim() }
 
         val masteryByEntryId = masteryRecords
             .filter { it.pathwayId == pathwayId }
             .associateBy { it.entryId }
 
-        val dialectSpecificCount = cleanPool.count { it.isDialectSpecific }
-        val isSparseDialect = !isAlusPathway && dialectSpecificCount < 10
+        val sourceOriginalCount = cleanPool.count { it.classificationOrigin == "SOURCE_ORIGINAL" }
+        val dialectSpecificCount = cleanPool.count { it.isDialectSpecific && it.classificationOrigin == "SOURCE_ORIGINAL" }
+        val isSparseDialect = !isAlusPathway && sourceOriginalCount < 15
 
-        // Index entries by theme tag, keeping dialect-specific entries first!
+        // Index entries by theme tag, keeping SOURCE_ORIGINAL & dialect-specific entries first!
         val byTheme: Map<String, List<DictionaryEntry>> = cleanPool.groupBy { it.themeTag.ifBlank { "aktivitas_harian" } }
             .mapValues { (_, list) ->
                 list.sortedWith(
-                    compareByDescending<DictionaryEntry> { it.isDialectSpecific }
+                    compareByDescending<DictionaryEntry> { it.classificationOrigin == "SOURCE_ORIGINAL" }
+                        .thenByDescending { it.isDialectSpecific }
                         .thenByDescending { it.exampleSentence.isNotBlank() }
                         .thenBy { it.entryId }
                 )
@@ -302,9 +310,16 @@ object DialectAwareLearningEngine {
         for (bp in unitBlueprints) {
             val unitId = "${pathwayId}_u${bp.unitNumber}"
 
+            // For regional dialects, Units 9-11 present advanced dialect vocabulary (never mixing ALUS!)
+            val effectiveBp = if (!isAlusPathway && bp.alusOnlyFocus) {
+                regionalAdvancedBlueprint(bp, pathway.name)
+            } else {
+                bp
+            }
+
             // Select entries strictly matching this pathway + unit theme
             val (unitVocab, unitLimited, coverageNote) = selectUnitVocabulary(
-                blueprint = bp,
+                blueprint = effectiveBp,
                 pathwayId = pathwayId,
                 pathwayName = pathway.name,
                 isAlusPathway = isAlusPathway,
@@ -320,12 +335,12 @@ object DialectAwareLearningEngine {
             val hasMinimumData = unitVocab.size >= 3
             val levels = if (hasMinimumData) {
                 buildLevelsForUnit(
-                    blueprint = bp,
+                    blueprint = effectiveBp,
                     unitId = unitId,
                     pathwayId = pathwayId,
                     pathwayName = pathway.name,
                     unitVocab = unitVocab,
-                    fullPathwayPool = if (bp.alusOnlyFocus || isAlusPathway) alusEntries else cleanPool,
+                    fullPathwayPool = if (isAlusPathway) alusEntries else cleanPool,
                     masteryByEntryId = masteryByEntryId,
                     audioAssets = audioAssets,
                     isAudioPlayable = isAudioPlayable,
@@ -334,15 +349,15 @@ object DialectAwareLearningEngine {
                 )
             } else {
                 (0 until 4).map { idx ->
-                    val levelNum = (bp.unitNumber - 1) * 4 + (idx + 1)
+                    val levelNum = (effectiveBp.unitNumber - 1) * 4 + (idx + 1)
                     CurriculumLevel(
                         id = "${pathwayId}_l$levelNum",
                         levelNumber = levelNum,
                         unitId = unitId,
-                        title = bp.levelTitles[idx],
+                        title = effectiveBp.levelTitles[idx],
                         objective = "Menunggu perluasan kosakata terverifikasi untuk ${pathway.name}.",
                         durationMinutes = 3,
-                        nodeType = bp.levelNodeTypes[idx],
+                        nodeType = effectiveBp.levelNodeTypes[idx],
                         isContentValidated = false,
                         vocabularyEntryIds = emptyList(),
                         exercises = emptyList(),
@@ -358,26 +373,26 @@ object DialectAwareLearningEngine {
             }
 
             val specificInUnit = unitVocab.count { it.isDialectSpecific }
-            val sectionId = "${pathwayId}_s${bp.sectionNumber}"
+            val sectionId = "${pathwayId}_s${effectiveBp.sectionNumber}"
             val enrichedSubtitle = if (isAlusPathway) {
-                "${bp.subtitle} (Ragam Alus)"
+                "${effectiveBp.subtitle} (Ragam Alus)"
             } else {
-                "${bp.subtitle} • ${pathway.name}"
+                "${effectiveBp.subtitle} • ${pathway.name}"
             }
 
             builtUnits.add(
                 CurriculumUnit(
                     id = unitId,
-                    unitNumber = bp.unitNumber,
+                    unitNumber = effectiveBp.unitNumber,
                     sectionId = sectionId,
-                    title = bp.title,
+                    title = effectiveBp.title,
                     subtitle = enrichedSubtitle,
-                    introduction = bp.introduction,
-                    learningObjectives = bp.objectives,
+                    introduction = effectiveBp.introduction,
+                    learningObjectives = effectiveBp.objectives,
                     culturalOrRegisterNote = if (coverageNote.isNotBlank()) {
-                        "${bp.culturalNote}\n\nCatatan Cakupan Data: $coverageNote"
+                        "${effectiveBp.culturalNote}\n\nCatatan Cakupan Data: $coverageNote"
                     } else {
-                        bp.culturalNote
+                        effectiveBp.culturalNote
                     },
                     vocabularyEntryIds = unitVocab.map { it.entryId },
                     levels = levels,
@@ -398,7 +413,7 @@ object DialectAwareLearningEngine {
             description = if (isAlusPathway) {
                 "Pengenalan dasar Basa Sasak Alus (ragam santun lintas dialek) dari kosakata terverifikasi kamus."
             } else {
-                "Pengenalan sapaan, keluarga, hidangan, dan aktivitas harian berdasarkan data ${pathway.name}."
+                "Pengenalan sapaan, keluarga, hidangan, dan aktivitas harian murni ${pathway.name}."
             },
             units = builtUnits.filter { it.unitNumber in 1..4 }
         )
@@ -411,7 +426,7 @@ object DialectAwareLearningEngine {
             description = if (isAlusPathway) {
                 "Penerapan Basa Sasak Alus dalam situasi harian, bertamu, dan percakapan sopan."
             } else {
-                "Percakapan pasar tradisional (peken), arah mata angin, alam, cuaca, dan budaya Sasak."
+                "Percakapan pasar tradisional (peken), arah mata angin, alam, cuaca, dan budaya dalam ${pathway.name}."
             },
             units = builtUnits.filter { it.unitNumber in 5..8 }
         )
@@ -420,8 +435,16 @@ object DialectAwareLearningEngine {
             id = "${pathwayId}_s3",
             sectionNumber = 3,
             name = "KRAMA",
-            cefrInspiredTarget = "Kesantunan & Pendalaman • ${pathway.name}",
-            description = "Penguasaan Basa Sasak Alus (tingkatan tutur kesantunan lintas wilayah) dan sintesis jalur aktif.",
+            cefrInspiredTarget = if (isAlusPathway) {
+                "Kesantunan & Ragam Alus • ${pathway.name}"
+            } else {
+                "Pendalaman & Sintesis • ${pathway.name}"
+            },
+            description = if (isAlusPathway) {
+                "Penguasaan Basa Sasak Alus (tingkatan tutur kesantunan lintas wilayah) secara murni tanpa campuran ragam biasa."
+            } else {
+                "Pendalaman kosakata lanjutan dan sintesis percakapan murni ${pathway.name} (tanpa mencampur Basa Alus; pelajari ragam Alus di jalur khusus Basa Sasak Alus)."
+            },
             units = builtUnits.filter { it.unitNumber in 9..12 }
         )
 
@@ -437,6 +460,53 @@ object DialectAwareLearningEngine {
         val isLimited: Boolean,
         val coverageNote: String
     )
+
+    private fun regionalAdvancedBlueprint(base: UnitBlueprint, pathwayName: String): UnitBlueprint {
+        return when (base.unitNumber) {
+            9 -> base.copy(
+                themeTag = "pendalaman_verba",
+                title = "Ungkapan & Aksi Lanjutan",
+                subtitle = "Kata kerja dan frasa keseharian tingkat lanjut",
+                introduction = "Perluas perbendaharaan kata kerja dan ungkapan aktif murni $pathwayName dari kamus rujukan tanpa mencampur Basa Alus.",
+                objectives = listOf(
+                    "Mengenali kata kerja lanjutan yang digunakan pada $pathwayName",
+                    "Membedakan nuansa makna kosakata dalam konteks kalimat",
+                    "Menyusun frasa percakapan lanjutan secara tepat"
+                ),
+                culturalNote = "Untuk mempelajari tingkatan tutur halus (Basa Sasak Alus) kepada sesepuh, kamu dapat berpindah kapan saja ke jalur khusus Basa Sasak Alus.",
+                levelTitles = listOf("Kata Kerja Lanjutan", "Ulangi & Mantapkan", "Konteks Percakapan", "Evaluasi Unit 9"),
+                alusOnlyFocus = false
+            )
+            10 -> base.copy(
+                themeTag = "pendalaman_deskripsi",
+                title = "Ragam Sifat & Deskripsi",
+                subtitle = "Menggambarkan keadaan, rasa, dan suasana lokal",
+                introduction = "Pelajari kata sifat dan ungkapan deskriptif khas $pathwayName untuk menceritakan benda, tempat, dan perasaan.",
+                objectives = listOf(
+                    "Menggunakan kata sifat dan deskripsi dalam $pathwayName",
+                    "Membandingkan keadaan dan suasana secara alami",
+                    "Menyusun kalimat deskriptif dari kosakata kamus"
+                ),
+                culturalNote = "Kekayaan kata sifat dalam Bahasa Sasak membantu penutur menggambarkan nuansa alam, rasa kuliner, dan suasana kampung dengan hidup.",
+                levelTitles = listOf("Kosakata Sifat", "Latihan Ulang Deskripsi", "Nuansa & Makna", "Evaluasi Unit 10"),
+                alusOnlyFocus = false
+            )
+            else -> base.copy(
+                themeTag = "pendalaman_komunitas",
+                title = "Interaksi Sosial & Komunitas",
+                subtitle = "Berinteraksi akrab bersama tetangga dan warga gubuk",
+                introduction = "Mantapkan kosakata komunikasi sosial dan aktivitas bersama dalam $pathwayName untuk percakapan nyata sehari-hari.",
+                objectives = listOf(
+                    "Menggunakan ungkapan interaksi sosial pada $pathwayName",
+                    "Memahami kosakata kebersamaan dan kehidupan bermasyarakat",
+                    "Mengevaluasi pemahaman kosakata komunitas"
+                ),
+                culturalNote = "Setiap dialek geografis Sasak menjaga identitas dan keakraban komunitasnya. Untuk ragam santun lintas dialek, gunakan jalur Basa Sasak Alus.",
+                levelTitles = listOf("Percakapan Gubuk", "Latihan Ulang Sosial", "Interaksi Harian", "Evaluasi Unit 11"),
+                alusOnlyFocus = false
+            )
+        }
+    }
 
     private fun selectUnitVocabulary(
         blueprint: UnitBlueprint,
@@ -454,7 +524,6 @@ object DialectAwareLearningEngine {
 
         // Case A: Basa Sasak Alus pathway — strictly ALUS entries across every unit!
         if (isAlusPathway) {
-            // Section 3 (Units 9, 10, 11, 12) gets priority slices of verified ALUS entries
             val activeAlusPool = alusEntries
             if (activeAlusPool.size < 3) {
                 return UnitSelectionResult(
@@ -468,6 +537,10 @@ object DialectAwareLearningEngine {
                 10 -> 8
                 11 -> 16
                 12 -> 24
+                1 -> 32
+                2 -> 40
+                3 -> 48
+                4 -> 54
                 else -> -1
             }
             if (sliceStart >= 0) {
@@ -476,92 +549,76 @@ object DialectAwareLearningEngine {
                 }
                 val isLim = slice.size < 6 || sliceStart >= activeAlusPool.size
                 val note = if (isLim) {
-                    "Konten terbatas: menampilkan ${slice.size} entri Basa Sasak Alus terkonfirmasi (Kamus NTB 2017 & Kamus Sasak Halus) tanpa mencampur ragam biasa/kasar."
+                    "Konten terbatas: menampilkan ${slice.size} entri murni Basa Sasak Alus (Klasifikasi Asli Sumber) tanpa mencampur ragam biasa/kasar."
                 } else {
-                    "Menggunakan ${slice.size} entri murni Basa Sasak Alus terkonfirmasi dari database kamus."
+                    "Menggunakan ${slice.size} entri murni Basa Sasak Alus terkonfirmasi (Klasifikasi Asli Sumber) dari database kamus."
                 }
                 return UnitSelectionResult(slice, isLim, note)
             }
-            // Units 1-8 when Basa Sasak Alus is active: rotate distinct ALUS subsets only if enough exist,
-            // otherwise mark units 5-8 as awaiting expanded ALUS corpus rather than polluting with BIASA!
-            val extraOffset = (blueprint.unitNumber - 1) * 4
-            return if (blueprint.unitNumber <= 4 && activeAlusPool.size >= 12) {
-                val subset = (0 until minOf(6, activeAlusPool.size)).map { i ->
-                    activeAlusPool[(extraOffset + i) % activeAlusPool.size]
-                }.distinctBy { it.entryId }
-                UnitSelectionResult(
-                    entries = subset,
-                    isLimited = true,
-                    coverageNote = "Fokus ragam Alus: menggunakan ${subset.size} entri Basa Sasak Alus terverifikasi (korpus tematik Alus sedang diperluas)."
-                )
-            } else {
-                UnitSelectionResult(
-                    entries = emptyList(),
-                    isLimited = true,
-                    coverageNote = "Unit tematik khusus Basa Sasak Alus sedang diperluas. Jalur Basa Sasak Alus tidak mencampur kosakata ragam biasa/kasar."
-                )
-            }
+            return UnitSelectionResult(
+                entries = emptyList(),
+                isLimited = true,
+                coverageNote = "Unit tematik khusus Basa Sasak Alus sedang diperluas. Jalur Basa Sasak Alus tidak pernah mencampur kosakata ragam biasa/kasar."
+            )
         }
 
-        // Case B: Alus-only units (9, 10, 11) inside a geographical dialect pathway
-        if (blueprint.alusOnlyFocus) {
-            if (alusEntries.size < 3) {
+        // Case B: Advanced regional dialect Units 9, 10, 11 (strictly non-ALUS/non-KASAR from active dialect pool!)
+        if (blueprint.unitNumber in 9..11) {
+            val freshPool = cleanPool.filter { it.entryId !in alreadyUsed }
+            val preferred = when (blueprint.unitNumber) {
+                9 -> freshPool.filter { it.posCode == "v" || it.themeTag == "aktivitas_harian" }
+                10 -> freshPool.filter { it.posCode == "a" || it.posCode == "adv" || it.themeTag == "kesehatan_cuaca" }
+                else -> freshPool.filter { it.posCode == "n" || it.themeTag == "wisata_budaya" || it.themeTag == "keluarga_rumah" }
+            }
+            val picked = mutableListOf<DictionaryEntry>()
+            picked.addAll(preferred.take(targetCount))
+            if (picked.size < targetCount) {
+                picked.addAll(freshPool.filter { f -> picked.none { it.entryId == f.entryId } }.take(targetCount - picked.size))
+            }
+            if (picked.size < 4) {
+                val offset = (blueprint.unitNumber - 9) * 5
+                picked.addAll(cleanPool.drop(offset).filter { c -> picked.none { it.entryId == c.entryId } }.take(6 - picked.size))
+            }
+            val uniquePicked = picked.distinctBy { it.entryId }
+            if (uniquePicked.size < 3) {
                 return UnitSelectionResult(
                     entries = emptyList(),
                     isLimited = true,
-                    coverageNote = "Kosakata ragam Alus terpetakan untuk $pathwayName masih terbatas (${alusEntries.size} entri). Pilih jalur Basa Sasak Alus untuk latihan ragam Alus lengkap."
+                    coverageNote = "Kosakata lanjutan untuk $pathwayName masih dalam tahap perluasan."
                 )
             }
-            val unitOffset = (blueprint.unitNumber - 9) * 3
-            val picked = alusEntries.drop(unitOffset).take(6)
-            return if (picked.size >= 3) {
-                UnitSelectionResult(
-                    entries = picked,
-                    isLimited = picked.size < 6,
-                    coverageNote = if (picked.size < 6) {
-                        "Konten terbatas (${picked.size} entri ragam Alus terverifikasi di $pathwayName)."
-                    } else {
-                        ""
-                    }
-                )
-            } else {
-                UnitSelectionResult(
-                    entries = emptyList(),
-                    isLimited = true,
-                    coverageNote = "Unit lanjutan ragam Alus untuk $pathwayName sedang diperluas dari kamus rujukan."
-                )
-            }
+            val origCount = uniquePicked.count { it.classificationOrigin == "SOURCE_ORIGINAL" }
+            val provCount = uniquePicked.size - origCount
+            val isLim = isSparseDialect || provCount > 0 || uniquePicked.size < 6
+            val note = buildCoverageNote(pathwayName, uniquePicked.size, origCount, provCount, isSparseDialect, pathwayId)
+            return UnitSelectionResult(uniquePicked, isLim, note)
         }
 
-        // Case C: Synthesis Unit 12 — combines dialect-specific + cross-theme verified entries
+        // Case C: Synthesis Unit 12 — combines active dialect's verified non-ALUS entries across themes
         if (blueprint.themeTag == "lintas_dialek") {
             val synth = cleanPool
                 .sortedWith(
-                    compareByDescending<DictionaryEntry> { it.isDialectSpecific }
+                    compareByDescending<DictionaryEntry> { it.classificationOrigin == "SOURCE_ORIGINAL" }
+                        .thenByDescending { it.isDialectSpecific }
                         .thenByDescending { it.exampleSentence.isNotBlank() }
                         .thenBy { abs((it.entryId + pathwayId).hashCode()) }
                 )
                 .take(targetCount)
-            val isLim = isSparseDialect || synth.size < 6
-            val note = if (isSparseDialect) {
-                "Konten khusus $pathwayName sedang diperluas ($dialectSpecificTotal entri khas dialek + ${cleanPool.size - dialectSpecificTotal} kosakata lintas dialek terverifikasi Kamus NTB 2017)."
-            } else {
-                ""
-            }
+            val origCount = synth.count { it.classificationOrigin == "SOURCE_ORIGINAL" }
+            val provCount = synth.size - origCount
+            val isLim = isSparseDialect || provCount > 0 || synth.size < 6
+            val note = buildCoverageNote(pathwayName, synth.size, origCount, provCount, isSparseDialect, pathwayId)
             return UnitSelectionResult(synth, isLim, note)
         }
 
         // Case D: Thematic Units 1–8 for the 5 geographical dialects
         val themeMatches = byTheme[blueprint.themeTag].orEmpty()
 
-        // Prioritize dialect-specific entries for this theme first, then unused theme entries
         val picked = mutableListOf<DictionaryEntry>()
-        val specificFirst = themeMatches.filter { it.isDialectSpecific && it.entryId !in alreadyUsed }
-        val curatedCore = themeMatches.filter { !it.isDialectSpecific && it.entryId !in alreadyUsed }
+        val sourceOriginalFirst = themeMatches.filter { it.classificationOrigin == "SOURCE_ORIGINAL" && it.entryId !in alreadyUsed }
+        val provisionalFresh = themeMatches.filter { it.classificationOrigin != "SOURCE_ORIGINAL" && it.entryId !in alreadyUsed }
         val remainingTheme = themeMatches.filter { it.entryId in alreadyUsed }
 
-        // For Ngeno-Ngene (which has 935 Selong 2025 entries!), blend curated core + authentic Selong entries
-        // so users get both essential core words AND genuinely Ngeno-Ngene/Selong-specific Big DB vocabulary!
         if (pathwayId == SasakLinguisticCatalog.PATHWAY_NGENO_NGENE) {
             val curatedNgeno = themeMatches.filter { it.entryId.startsWith("ss_") }
             val selongEntries = themeMatches.filter { it.sourceId == "KAMUS_2025_SELONG" && !it.entryId.startsWith("ss_") }
@@ -570,10 +627,13 @@ object DialectAwareLearningEngine {
             if (picked.size < targetCount) {
                 picked.addAll(curatedNgeno.drop(4).take(targetCount - picked.size))
             }
-        } else {
-            picked.addAll(specificFirst.take(targetCount))
             if (picked.size < targetCount) {
-                picked.addAll(curatedCore.take(targetCount - picked.size))
+                picked.addAll(provisionalFresh.filter { p -> picked.none { it.entryId == p.entryId } }.take(targetCount - picked.size))
+            }
+        } else {
+            picked.addAll(sourceOriginalFirst.take(targetCount))
+            if (picked.size < targetCount) {
+                picked.addAll(provisionalFresh.take(targetCount - picked.size))
             }
             if (picked.size < 4) {
                 picked.addAll(remainingTheme.take(4 - picked.size))
@@ -583,7 +643,6 @@ object DialectAwareLearningEngine {
         val uniquePicked = picked.distinctBy { it.entryId }
 
         if (uniquePicked.size < 3) {
-            // Do NOT invent words or dump unmapped 2017 rows! Honestly report limited content.
             return UnitSelectionResult(
                 entries = emptyList(),
                 isLimited = true,
@@ -591,21 +650,33 @@ object DialectAwareLearningEngine {
             )
         }
 
-        val specificInPicked = uniquePicked.count { it.isDialectSpecific }
-        val limited = isSparseDialect || specificInPicked == 0 || uniquePicked.size < 5
-        val coverageNote = when {
-            pathwayId == SasakLinguisticCatalog.PATHWAY_NGENO_NGENE && specificInPicked > 0 ->
-                "Memuat $specificInPicked entri khas Ngeno-Ngene / Kec. Selong (Kamus Kec. Selong 2025) & rujukan Kamus NTB 2017."
-            specificInPicked > 0 && isSparseDialect ->
-                "Konten terbatas: memprioritaskan $specificInPicked entri khas $pathwayName bersama kosakata lintas dialek terverifikasi (korpus $pathwayName sedang diperluas)."
-            isSparseDialect ->
-                "Konten khusus $pathwayName sedang diperluas — unit ini memakai ${uniquePicked.size} kosakata lintas dialek terverifikasi Kamus NTB 2017 tanpa data tidak terpetakan."
-            uniquePicked.size < 5 ->
-                "Konten terbatas: ${uniquePicked.size} entri terverifikasi tersedia untuk tema ini."
-            else -> ""
-        }
+        val origCount = uniquePicked.count { it.classificationOrigin == "SOURCE_ORIGINAL" }
+        val provCount = uniquePicked.size - origCount
+        val limited = isSparseDialect || provCount > 0 || uniquePicked.size < 5
+        val coverageNote = buildCoverageNote(pathwayName, uniquePicked.size, origCount, provCount, isSparseDialect, pathwayId)
 
         return UnitSelectionResult(uniquePicked, limited, coverageNote)
+    }
+
+    private fun buildCoverageNote(
+        pathwayName: String,
+        total: Int,
+        sourceOriginalCount: Int,
+        provisionalCount: Int,
+        isSparseDialect: Boolean,
+        pathwayId: String
+    ): String {
+        return when {
+            pathwayId == SasakLinguisticCatalog.PATHWAY_NGENO_NGENE && sourceOriginalCount > 0 && provisionalCount == 0 ->
+                "Memuat $sourceOriginalCount entri Klasifikasi Asli Sumber (Kamus Kec. Selong 2025 & Kamus NTB 2017)."
+            sourceOriginalCount > 0 && provisionalCount > 0 ->
+                "Memuat $sourceOriginalCount entri Klasifikasi Asli Sumber & $provisionalCount entri Pemetaan Sementara dari kamus rujukan (tanpa mencampur Basa Alus/dialek lain)."
+            provisionalCount > 0 ->
+                "Pemetaan Sementara ($provisionalCount entri kamus rujukan untuk $pathwayName; menunggu perluasan data asli sumber tanpa mencampur Basa Alus)."
+            isSparseDialect ->
+                "Korpus asli sumber $pathwayName sedang diperluas ($total entri terverifikasi)."
+            else -> ""
+        }
     }
 
     private fun buildLevelsForUnit(

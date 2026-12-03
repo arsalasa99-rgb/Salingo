@@ -115,9 +115,10 @@ class DialectAwareBigDatabaseTest {
         val ngetoPool = bigDb.getLearningEntriesForPathway(SasakLinguisticCatalog.PATHWAY_NGETO_NGETE)
         val kutoPool = bigDb.getLearningEntriesForPathway(SasakLinguisticCatalog.PATHWAY_KUTO_KUTE)
 
-        // Meriaq-Meriku must surface Pujut/Sade attested forms (Meriaq, Kaji)
+        // Meriaq-Meriku must surface Pujut/Sade attested non-ALUS form ('Meriaq'), while ALUS 'Kaji' stays strictly in Basa Sasak Alus
         assertTrue("Meriaq-Meriku must include 'Meriaq'", meriaqPool.any { it.normalizedDisplayForm.equals("Meriaq", ignoreCase = true) })
-        assertTrue("Meriaq-Meriku must include 'Kaji'", meriaqPool.any { it.normalizedDisplayForm.equals("Kaji", ignoreCase = true) })
+        val alusPool = bigDb.getLearningEntriesForPathway(SasakLinguisticCatalog.PATHWAY_BASA_ALUS)
+        assertTrue("ALUS entry 'Kaji' must live in Basa Sasak Alus rather than leaking into regional Meriaq-Meriku", alusPool.any { it.normalizedDisplayForm.equals("Kaji", ignoreCase = true) })
 
         val meriaqCurriculum = DialectAwareLearningEngine.buildCurriculum(SasakLinguisticCatalog.PATHWAY_MERIAQ_MERIKU, meriaqPool)
         val ngetoCurriculum = DialectAwareLearningEngine.buildCurriculum(SasakLinguisticCatalog.PATHWAY_NGETO_NGETE, ngetoPool)
@@ -369,5 +370,113 @@ class DialectAwareBigDatabaseTest {
         )
         assertTrue(alusRes.totalMatches >= 30)
         assertTrue(alusRes.entries.all { it.speechRegister == SpeechRegister.ALUS })
+    }
+
+    @Test
+    fun `9_five_regional_dialects_strictly_exclude_alus_and_kasar_and_preserve_classification_origin`() {
+        val regionalPathways = listOf(
+            SasakLinguisticCatalog.PATHWAY_NGENO_NGENE,
+            SasakLinguisticCatalog.PATHWAY_MENO_MENE,
+            SasakLinguisticCatalog.PATHWAY_NGETO_NGETE,
+            SasakLinguisticCatalog.PATHWAY_KUTO_KUTE,
+            SasakLinguisticCatalog.PATHWAY_MERIAQ_MERIKU
+        )
+
+        regionalPathways.forEach { pid ->
+            val pool = bigDb.getLearningEntriesForPathway(pid)
+            assertTrue("Regional pathway $pid must have non-empty learning pool", pool.isNotEmpty())
+            assertTrue(
+                "Regional pathway $pid MUST contain ZERO ALUS entries",
+                pool.none { it.speechRegister == SpeechRegister.ALUS }
+            )
+            assertTrue(
+                "Regional pathway $pid MUST contain ZERO KASAR entries",
+                pool.none { it.speechRegister == SpeechRegister.KASAR }
+            )
+            assertTrue(
+                "Every entry in $pid must declare SOURCE_ORIGINAL or PROVISIONAL_HEURISTIC",
+                pool.all { it.classificationOrigin == "SOURCE_ORIGINAL" || it.classificationOrigin == "PROVISIONAL_HEURISTIC" }
+            )
+
+            // Verify generated challenges across ALL active levels also strictly exclude ALUS/KASAR
+            val entryById = pool.associateBy { it.entryId }
+            val sections = DialectAwareLearningEngine.buildCurriculum(pid, pool)
+            val allQuestions = sections
+                .flatMap { it.units }
+                .flatMap { it.levels }
+                .filter { it.isContentValidated }
+                .flatMap { it.exercises }
+            assertTrue("Regional pathway $pid must generate active challenges", allQuestions.isNotEmpty())
+            allQuestions.forEach { q ->
+                val src = entryById[q.vocabularyEntryId]
+                assertNotNull("Question ${q.id} in $pid must trace to regional pool", src)
+                assertNotEquals("Question ${q.id} in $pid must NOT use ALUS", SpeechRegister.ALUS, src?.speechRegister)
+                assertNotEquals("Question ${q.id} in $pid must NOT use KASAR", SpeechRegister.KASAR, src?.speechRegister)
+            }
+        }
+    }
+
+    @Test
+    fun `10_edit_profile_validates_and_persists_while_logout_preserves_all_progress_and_streak`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val repo = SalingoRepository(
+            progressDao = roomDb.pathwayProgressDao(),
+            historyDao = roomDb.learningHistoryDao(),
+            dictionaryDao = roomDb.dictionaryDao(),
+            masteryDao = roomDb.vocabularyMasteryDao(),
+            bigDictionaryDb = bigDb,
+            prefsStore = UserPreferencesStore(context),
+            firestoreSync = null
+        )
+
+        // Onboarding & pathway setup
+        repo.completeOnboarding(displayName = "Lalu Awal", localEmail = "awal@salingo.id", isGuest = false)
+        repo.selectPathway(SasakLinguisticCatalog.PATHWAY_NGENO_NGENE)
+
+        // Validation failures
+        assertTrue(repo.updateProfile("A", "awal@salingo.id", 10).isFailure)
+        assertTrue(repo.updateProfile("Lalu Valid", "bukan-email", 10).isFailure)
+        assertTrue(repo.updateProfile("Lalu Valid", "valid@salingo.id", 2).isFailure)
+
+        // Valid Edit Profile update
+        val updateResult = repo.updateProfile("Baiq Lestari", "lestari@lombok.id", 15)
+        assertTrue("Valid profile update must succeed", updateResult.isSuccess)
+
+        // Record real learning activity, streak, and vocabulary mastery
+        val sections = CurriculumCatalog.buildCurriculumForPathway(
+            pathwayId = SasakLinguisticCatalog.PATHWAY_NGENO_NGENE,
+            databaseEntries = repo.getLearningEntriesForPathway(SasakLinguisticCatalog.PATHWAY_NGENO_NGENE)
+        )
+        val firstLevel = sections.first().units.first().levels.first()
+        val streakAfterLesson = repo.recordLessonCompletion(
+            pathwayId = SasakLinguisticCatalog.PATHWAY_NGENO_NGENE,
+            level = firstLevel,
+            correctCount = 4,
+            totalCount = 4,
+            activeCurriculum = sections,
+            todayDateIso = "2026-12-03"
+        )
+        assertTrue(streakAfterLesson.currentStreak >= 1)
+        repo.recordVocabularyAnswer(SasakLinguisticCatalog.PATHWAY_NGENO_NGENE, "ss_001", isCorrect = true)
+
+        // Perform real session logout
+        repo.logoutSession()
+
+        // Verify signed-out state while 100% of user profile, progress, history, mastery, and streak are preserved
+        val prefsAfterLogout = repo.userPrefs.first()
+        assertTrue("Logout must mark session as signed out", prefsAfterLogout.isSignedOutSession)
+        assertEquals("Baiq Lestari", prefsAfterLogout.displayName)
+        assertEquals("lestari@lombok.id", prefsAfterLogout.localEmail)
+        assertEquals(15, prefsAfterLogout.dailyGoalMinutes)
+        assertTrue("Selected pathway must remain preserved after logout", prefsAfterLogout.hasSelectedPathway)
+        assertEquals(streakAfterLesson.currentStreak, prefsAfterLogout.streak.currentStreak)
+
+        val progressAfterLogout = repo.allPathwayProgress.first()
+        assertTrue(
+            "Completed level MUST remain intact after logout",
+            firstLevel.id in progressAfterLogout[SasakLinguisticCatalog.PATHWAY_NGENO_NGENE]?.completedLevelIds.orEmpty()
+        )
+        assertTrue("Learning history MUST remain intact after logout", repo.recentHistory.first().isNotEmpty())
+        assertTrue("Vocabulary mastery MUST remain intact after logout", repo.allVocabularyMastery.first().isNotEmpty())
     }
 }

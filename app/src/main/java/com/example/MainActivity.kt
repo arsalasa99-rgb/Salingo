@@ -382,6 +382,7 @@ fun SalingoAppRoot() {
                                 exitTransition = { fadeOut(tween(260)) }
                             ) {
                                 val isReturning = uiState.isPrefsLoaded &&
+                                    !uiState.prefs.isSignedOutSession &&
                                     uiState.prefs.hasCompletedOnboarding &&
                                     uiState.prefs.hasSelectedPathway
 
@@ -389,6 +390,8 @@ fun SalingoAppRoot() {
                                     isReturningUser = isReturning,
                                     onFinished = {
                                         val nextRoute = when {
+                                            uiState.prefs.isSignedOutSession ->
+                                                SalingoRoutes.WELCOME
                                             uiState.prefs.hasCompletedOnboarding && uiState.prefs.hasSelectedPathway ->
                                                 SalingoRoutes.TAB_LEARN
                                             uiState.prefs.hasCompletedOnboarding ->
@@ -442,13 +445,19 @@ fun SalingoAppRoot() {
                                 arguments = listOf(navArgument("startInLogin") { type = NavType.BoolType })
                             ) { entry ->
                                 val startInLogin = entry.arguments?.getBoolean("startInLogin") ?: false
+                                val postAuthDestination = if (uiState.prefs.hasSelectedPathway) {
+                                    SalingoRoutes.TAB_LEARN
+                                } else {
+                                    SalingoRoutes.LANGUAGE_SELECTION
+                                }
                                 AuthScreen(
                                     startInLoginMode = startInLogin,
                                     onBack = { navController.popBackStack() },
                                     onGoogleAuthSuccess = { user ->
                                         viewModel.onGoogleAuthenticated(user.uid, user.displayName, user.email)
-                                        navController.navigate(SalingoRoutes.LANGUAGE_SELECTION) {
+                                        navController.navigate(postAuthDestination) {
                                             popUpTo(SalingoRoutes.WELCOME) { inclusive = true }
+                                            launchSingleTop = true
                                         }
                                     },
                                     onLocalProfileContinue = { name, email ->
@@ -457,17 +466,20 @@ fun SalingoAppRoot() {
                                             localEmail = email,
                                             isGuest = false
                                         )
-                                        navController.navigate(SalingoRoutes.LANGUAGE_SELECTION) {
+                                        navController.navigate(postAuthDestination) {
                                             popUpTo(SalingoRoutes.WELCOME) { inclusive = true }
+                                            launchSingleTop = true
                                         }
                                     },
                                     onContinueAsGuest = {
+                                        val preservedName = uiState.prefs.displayName.ifBlank { "Pembelajar Sasak" }
                                         viewModel.completeOnboarding(
-                                            displayName = "Pembelajar Sasak",
+                                            displayName = preservedName,
                                             isGuest = true
                                         )
-                                        navController.navigate(SalingoRoutes.LANGUAGE_SELECTION) {
+                                        navController.navigate(postAuthDestination) {
                                             popUpTo(SalingoRoutes.WELCOME) { inclusive = true }
+                                            launchSingleTop = true
                                         }
                                     }
                                 )
@@ -503,6 +515,7 @@ fun SalingoAppRoot() {
                                     sections = uiState.sections,
                                     progress = uiState.activeProgress,
                                     streak = uiState.prefs.streak,
+                                    recentHistory = uiState.recentHistory,
                                     onSwitchPathwayClick = {
                                         navController.navigate(SalingoRoutes.LANGUAGE_SELECTION)
                                     },
@@ -564,13 +577,16 @@ fun SalingoAppRoot() {
                                     recentHistory = uiState.recentHistory,
                                     savedAudioCount = uiState.audioAssets.size,
                                     verifiedAudioCount = verifiedAudioCount,
-                                    onUpdateDisplayName = viewModel::updateDisplayName,
+                                    onUpdateProfile = viewModel::updateProfile,
                                     onSelectPathway = { pid ->
                                         viewModel.selectPathway(pid)
                                         navigateToTab(SalingoRoutes.TAB_LEARN)
                                     },
                                     onOpenLanguageSelection = {
                                         navController.navigate(SalingoRoutes.LANGUAGE_SELECTION)
+                                    },
+                                    onStartLearning = {
+                                        navigateToTab(SalingoRoutes.TAB_LEARN)
                                     },
                                     onToggleDarkMode = viewModel::setDarkMode,
                                     onToggleSoundEffects = viewModel::setSoundEffectsEnabled,
@@ -582,7 +598,13 @@ fun SalingoAppRoot() {
                                     onGoogleAuthSuccess = { user ->
                                         viewModel.onGoogleAuthenticated(user.uid, user.displayName, user.email)
                                     },
-                                    onSignedOut = viewModel::onSignedOut
+                                    onLogout = { isGoogleUser ->
+                                        viewModel.logoutSession(isGoogleUser)
+                                        navController.navigate(SalingoRoutes.WELCOME) {
+                                            popUpTo(navController.graph.id) { inclusive = true }
+                                            launchSingleTop = true
+                                        }
+                                    }
                                 )
                             }
 

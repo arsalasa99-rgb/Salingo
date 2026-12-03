@@ -282,6 +282,31 @@ class SalingoRepository(
         syncProfileIfSignedIn()
     }
 
+    suspend fun updateProfile(
+        displayName: String,
+        localEmail: String,
+        dailyGoalMinutes: Int
+    ): Result<Unit> {
+        val cleanName = displayName.trim()
+        val cleanEmail = localEmail.trim()
+        if (cleanName.length < 2) {
+            return Result.failure(IllegalArgumentException("Nama tampilan minimal 2 karakter."))
+        }
+        if (cleanEmail.isNotEmpty() && !EMAIL_REGEX.matches(cleanEmail)) {
+            return Result.failure(IllegalArgumentException("Format email tidak valid. Contoh: nama@email.com"))
+        }
+        if (dailyGoalMinutes !in 5..60) {
+            return Result.failure(IllegalArgumentException("Target belajar harian harus antara 5 hingga 60 menit."))
+        }
+        prefsStore.updateProfile(
+            displayName = cleanName,
+            localEmail = cleanEmail,
+            dailyGoalMinutes = dailyGoalMinutes
+        )
+        syncProfileIfSignedIn()
+        return Result.success(Unit)
+    }
+
     suspend fun setDarkMode(enabled: Boolean) {
         prefsStore.setDarkMode(enabled)
     }
@@ -300,6 +325,14 @@ class SalingoRepository(
 
     suspend fun markSignedOutToGuest() {
         prefsStore.markSignedOutToGuest()
+    }
+
+    /**
+     * Logs out the current session while strictly preserving ALL user account info,
+     * Room pathway progress, learning history, vocabulary mastery, and streak data.
+     */
+    suspend fun logoutSession() {
+        prefsStore.markSessionLoggedOut()
     }
 
     /**
@@ -453,6 +486,8 @@ class SalingoRepository(
     }
 
     companion object {
+        private val EMAIL_REGEX = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
+
         fun currentDateIso(): String {
             val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
             return fmt.format(Calendar.getInstance().time)
