@@ -30,6 +30,7 @@ data class LearningPathway(
 enum class SpeechRegister(val displayLabel: String) {
     BIASA("Biasa / Jamak"),
     ALUS("Basa Alus / Halus"),
+    KASAR("Kasar"),
     UMUM("Umum")
 }
 
@@ -54,7 +55,41 @@ data class DictionaryEntry(
     val validationStatus: ValidationStatus,
     val pathwayIds: List<String> = emptyList(),
     val pronunciationNote: String = "",
-    val verifiedAudioPath: String? = null
+    val verifiedAudioPath: String? = null,
+    val sourceId: String = "",
+    val extractionQuality: String = "CURATED_VERIFIED",
+    val rawEntryText: String = "",
+    val printedPage: Int? = null,
+    val pdfPage: Int? = null,
+    val isUnmapped: Boolean = false,
+    val posCode: String = "",
+    val mappingBasis: String = "",
+    val isDialectSpecific: Boolean = false,
+    val themeTag: String = ""
+)
+
+data class DictionarySearchResult(
+    val entries: List<DictionaryEntry> = emptyList(),
+    val totalMatches: Int = 0,
+    val hasMore: Boolean = false
+)
+
+data class BigDictionaryStats(
+    val totalIndexedEntries: Int = 0,
+    val rawBigDbEntries: Int = 0,
+    val unmappedEntries: Int = 0,
+    val learningCountByPathway: Map<String, Int> = emptyMap(),
+    val dialectSpecificCountByPathway: Map<String, Int> = emptyMap(),
+    val countBySourceId: Map<String, Int> = emptyMap()
+)
+
+data class VocabularyMasteryRecord(
+    val pathwayId: String,
+    val entryId: String,
+    val correctCount: Int = 0,
+    val wrongCount: Int = 0,
+    val needsReview: Boolean = false,
+    val lastAttemptMillis: Long = 0L
 )
 
 enum class NodeType(val label: String) {
@@ -92,7 +127,12 @@ data class ExerciseQuestion(
     val explanation: String,
     val sourceNote: String = "",
     val phoneticHint: String = "",
-    val verifiedAudioPath: String? = null
+    val verifiedAudioPath: String? = null,
+    val vocabularyEntryId: String = "",
+    val pathwayId: String = "",
+    val dialectLabel: String = "",
+    val registerLabel: String = "",
+    val isReviewItem: Boolean = false
 )
 
 data class CurriculumLevel(
@@ -105,7 +145,10 @@ data class CurriculumLevel(
     val nodeType: NodeType,
     val isContentValidated: Boolean,
     val vocabularyEntryIds: List<String> = emptyList(),
-    val exercises: List<ExerciseQuestion> = emptyList()
+    val exercises: List<ExerciseQuestion> = emptyList(),
+    val pathwayId: String = "",
+    val isContentLimited: Boolean = false,
+    val contentCoverageNote: String = ""
 )
 
 data class CurriculumUnit(
@@ -119,7 +162,11 @@ data class CurriculumUnit(
     val culturalOrRegisterNote: String,
     val vocabularyEntryIds: List<String>,
     val levels: List<CurriculumLevel>,
-    val isContentValidated: Boolean
+    val isContentValidated: Boolean,
+    val pathwayId: String = "",
+    val isContentLimited: Boolean = false,
+    val contentCoverageNote: String = "",
+    val verifiedDialectEntryCount: Int = 0
 )
 
 data class CurriculumSection(

@@ -250,6 +250,7 @@ private fun GuidebookVocabCard(
     val (regBg, regFg) = when (entry.speechRegister) {
         SpeechRegister.ALUS -> DarkBurgundy to WarmIvory
         SpeechRegister.BIASA -> TenunGoldSoft to TenunGoldDark
+        SpeechRegister.KASAR -> DustyRose to SoftBurgundy
         SpeechRegister.UMUM -> SageGreenSoft to SageGreenDark
     }
 
@@ -355,7 +356,7 @@ private fun GuidebookVocabCard(
 
             Spacer(Modifier.height(8.dp))
             Text(
-                text = entry.sourceDocument,
+                text = if (entry.sourcePage.isNotBlank()) "${entry.sourceDocument} • ${entry.sourcePage}" else entry.sourceDocument,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

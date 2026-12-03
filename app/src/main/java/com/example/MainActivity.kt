@@ -70,6 +70,7 @@ import com.example.audio.audio_player.SalingoLearningAudioPlayer
 import com.example.audio.audio_player.SalingoSoundEffectsPlayer
 import com.example.audio.audio_repository.AudioRepository
 import com.example.data.linguistic.SasakLinguisticCatalog
+import com.example.data.local.BigDictionaryDatabase
 import com.example.data.local.SalingoDatabase
 import com.example.data.local.UserPreferencesStore
 import com.example.data.remote.FirestoreSyncRepository
@@ -138,6 +139,7 @@ fun SalingoAppRoot() {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
                 val db = SalingoDatabase.getInstance(app)
+                val bigDictDb = BigDictionaryDatabase.getInstance(app)
                 val prefsStore = UserPreferencesStore(app)
                 val firestoreSync = try {
                     FirestoreSyncRepository(app)
@@ -148,6 +150,8 @@ fun SalingoAppRoot() {
                     progressDao = db.pathwayProgressDao(),
                     historyDao = db.learningHistoryDao(),
                     dictionaryDao = db.dictionaryDao(),
+                    masteryDao = db.vocabularyMasteryDao(),
+                    bigDictionaryDb = bigDictDb,
                     prefsStore = prefsStore,
                     firestoreSync = firestoreSync
                 )
@@ -475,6 +479,8 @@ fun SalingoAppRoot() {
                                     currentActivePathwayId = uiState.activePathway.id,
                                     allProgress = uiState.allProgress,
                                     canNavigateBack = canGoBack,
+                                    corpusCountsByPathway = uiState.dictionaryStats.learningCountByPathway,
+                                    unmappedEntriesCount = uiState.dictionaryStats.unmappedEntries,
                                     resolvePathwayAudio = viewModel::findAudioForPathway,
                                     onNavigateBack = { navController.popBackStack() },
                                     onConfirmPathway = { pathwayId ->
@@ -518,16 +524,26 @@ fun SalingoAppRoot() {
                                 exitTransition = { fadeOut(tween(150)) }
                             ) {
                                 DictionaryScreen(
-                                    entries = uiState.filteredDictionaryEntries,
-                                    totalEntriesCount = uiState.allDictionaryEntries.size,
+                                    searchResult = uiState.dictionarySearchResult,
+                                    stats = uiState.dictionaryStats,
                                     filter = uiState.dictionaryFilter,
-                                    availableDialects = uiState.availableDialectsAndRegions,
-                                    resolveAudio = viewModel::findAudioForVocabulary,
+                                    isLoading = uiState.isDictionaryLoading,
+                                    resolveAudio = { dictEntry ->
+                                        viewModel.findAudioForVocabulary(
+                                            entry = dictEntry,
+                                            pathwayId = uiState.dictionaryFilter.selectedPathwayId
+                                        )
+                                    },
                                     onQueryChange = viewModel::updateSearchQuery,
                                     onDirectionChange = viewModel::updateSearchDirection,
                                     onPathwayFilterChange = viewModel::updatePathwayFilter,
-                                    onDialectFilterChange = viewModel::updateDialectFilter,
+                                    onToggleUnmapped = viewModel::toggleUnmappedFilter,
                                     onRegisterFilterChange = viewModel::updateRegisterFilter,
+                                    onPosFilterChange = viewModel::updatePosFilter,
+                                    onSourceFilterChange = viewModel::updateSourceFilter,
+                                    onValidationFilterChange = viewModel::updateValidationFilter,
+                                    onToggleOnlyWithAudio = viewModel::toggleOnlyWithAudioFilter,
+                                    onLoadMore = viewModel::loadMoreDictionaryEntries,
                                     onClearFilters = viewModel::clearDictionaryFilters,
                                     onImportData = viewModel::importDictionaryData
                                 )
@@ -579,7 +595,7 @@ fun SalingoAppRoot() {
                                 }
                                 AudioManagementScreen(
                                     savedAssets = uiState.audioAssets,
-                                    dictionaryEntries = uiState.allDictionaryEntries,
+                                    dictionaryEntries = uiState.activePathwayVocabById.values.toList(),
                                     validatedLevels = validatedLevels,
                                     isFilePlayable = viewModel::isAudioPlayable,
                                     onSaveNewAudio = viewModel::saveNewAudioAsset,
@@ -597,13 +613,19 @@ fun SalingoAppRoot() {
                                 val unit = viewModel.findUnitById(unitId)
                                 if (unit != null) {
                                     val vocab = unit.vocabularyEntryIds.mapNotNull { id ->
-                                        uiState.allDictionaryEntries.firstOrNull { it.entryId == id }
+                                        uiState.activePathwayVocabById[id]
+                                            ?: uiState.allDictionaryEntries.firstOrNull { it.entryId == id }
                                             ?: SasakLinguisticCatalog.entryById[id]
                                     }
                                     GuidebookScreen(
                                         unit = unit,
                                         vocabulary = vocab,
-                                        resolveAudio = viewModel::findAudioForVocabulary,
+                                        resolveAudio = { dictEntry ->
+                                            viewModel.findAudioForVocabulary(
+                                                entry = dictEntry,
+                                                pathwayId = uiState.activePathway.id
+                                            )
+                                        },
                                         onBack = { navController.popBackStack() }
                                     )
                                 } else {
@@ -633,9 +655,25 @@ fun SalingoAppRoot() {
                                     }
                                     LessonExerciseScreen(
                                         level = level,
+                                        activePathwayId = uiState.activePathway.id,
                                         currentStreak = uiState.prefs.streak,
                                         willCompleteUnit = willCompleteUnit,
-                                        resolveExerciseAudio = viewModel::findAudioForExercise,
+                                        resolveExerciseAudio = { lessonId, highlight, correct, vocabEntryId, pathwayId ->
+                                            viewModel.findAudioForExercise(
+                                                lessonId = lessonId,
+                                                highlightText = highlight,
+                                                correctAnswer = correct,
+                                                vocabularyEntryId = vocabEntryId,
+                                                activePathwayId = pathwayId
+                                            )
+                                        },
+                                        onQuestionEvaluated = { vocabEntryId, isCorrect ->
+                                            viewModel.recordQuestionOutcome(
+                                                pathwayId = uiState.activePathway.id,
+                                                vocabularyEntryId = vocabEntryId,
+                                                isCorrect = isCorrect
+                                            )
+                                        },
                                         onLessonFinished = { correct, total ->
                                             viewModel.recordLessonCompletion(
                                                 pathwayId = uiState.activePathway.id,

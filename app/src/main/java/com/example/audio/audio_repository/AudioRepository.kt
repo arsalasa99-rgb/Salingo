@@ -167,53 +167,94 @@ class AudioRepository(
     companion object {
         /**
          * Resolves the best playable audio asset for a dictionary entry,
-         * prioritizing verified native-speaker recordings over temporary ones.
+         * strictly preventing audio tagged to a different dialect/pathway from leaking across dialects.
          */
         fun resolveForVocabulary(
             assets: List<AudioAsset>,
             entryId: String,
             vocabDisplayForm: String = "",
+            activePathwayId: String? = null,
             isFilePlayable: (AudioAsset) -> Boolean
         ): AudioAsset? {
-            val candidates = assets.filter { asset ->
-                isFilePlayable(asset) && (
-                    asset.vocabularyEntryId.equals(entryId, ignoreCase = true) ||
-                        (vocabDisplayForm.isNotBlank() && asset.title.equals(vocabDisplayForm, ignoreCase = true))
-                    )
+            val playable = assets.filter { asset ->
+                isFilePlayable(asset) && isPathwayCompatible(asset, activePathwayId)
             }
-            return candidates.sortedByDescending { it.isVerifiedNative }.firstOrNull()
+            val byId = playable.filter { it.vocabularyEntryId.equals(entryId, ignoreCase = true) }
+            if (byId.isNotEmpty()) {
+                return byId.sortedWith(
+                    compareByDescending<AudioAsset> {
+                        !activePathwayId.isNullOrBlank() && it.pathwayId.equals(activePathwayId, ignoreCase = true)
+                    }.thenByDescending { it.isVerifiedNative }
+                ).firstOrNull()
+            }
+            if (vocabDisplayForm.isBlank()) return null
+            return playable.filter { it.title.equals(vocabDisplayForm, ignoreCase = true) }
+                .sortedWith(
+                    compareByDescending<AudioAsset> {
+                        !activePathwayId.isNullOrBlank() && it.pathwayId.equals(activePathwayId, ignoreCase = true)
+                    }.thenByDescending { it.isVerifiedNative }
+                )
+                .firstOrNull()
         }
 
         /**
-         * Resolves the best playable audio asset for an exercise prompt/highlight text or lesson ID.
+         * Resolves the best playable audio asset for an exercise question, prioritizing
+         * direct vocabularyEntryId + activePathwayId matching and never crossing dialects.
          */
         fun resolveForExercise(
             assets: List<AudioAsset>,
             lessonId: String,
             highlightText: String,
             correctAnswer: String,
+            vocabularyEntryId: String = "",
+            activePathwayId: String? = null,
             isFilePlayable: (AudioAsset) -> Boolean
         ): AudioAsset? {
+            val playable = assets.filter { asset ->
+                isFilePlayable(asset) && isPathwayCompatible(asset, activePathwayId)
+            }
+            if (playable.isEmpty()) return null
+
+            // 1. Strict match on vocabularyEntryId + activePathwayId
+            if (vocabularyEntryId.isNotBlank()) {
+                val entryMatch = playable
+                    .filter { it.vocabularyEntryId.equals(vocabularyEntryId, ignoreCase = true) }
+                    .sortedWith(
+                        compareByDescending<AudioAsset> {
+                            !activePathwayId.isNullOrBlank() && it.pathwayId.equals(activePathwayId, ignoreCase = true)
+                        }.thenByDescending { it.isVerifiedNative }
+                    )
+                    .firstOrNull()
+                if (entryMatch != null) return entryMatch
+            }
+
+            // 2. Direct match on lessonId within compatible pathway
+            if (lessonId.isNotBlank()) {
+                val lessonMatch = playable
+                    .filter { it.lessonId.equals(lessonId, ignoreCase = true) }
+                    .sortedWith(
+                        compareByDescending<AudioAsset> {
+                            !activePathwayId.isNullOrBlank() && it.pathwayId.equals(activePathwayId, ignoreCase = true)
+                        }.thenByDescending { it.isVerifiedNative }
+                    )
+                    .firstOrNull()
+                if (lessonMatch != null) return lessonMatch
+            }
+
+            // 3. Exact title/phrase match within compatible pathway
             val normalizedHighlight = highlightText.trim().lowercase().replace("\"", "")
             val normalizedAnswer = correctAnswer.trim().lowercase()
-
-            val playable = assets.filter(isFilePlayable)
-            // 1. Direct match on lessonId + phrase/title
-            val exactPhraseMatch = playable.filter { asset ->
+            return playable.filter { asset ->
                 val titleNorm = asset.title.trim().lowercase()
                 titleNorm.isNotBlank() && (
                     normalizedHighlight == titleNorm ||
-                        normalizedHighlight.contains(titleNorm) ||
                         (normalizedAnswer.isNotBlank() && normalizedAnswer == titleNorm)
                     )
-            }.sortedByDescending { it.isVerifiedNative }.firstOrNull()
-
-            if (exactPhraseMatch != null) return exactPhraseMatch
-
-            // 2. Fallback to asset explicitly assigned to this lessonId
-            return playable.filter { it.lessonId.equals(lessonId, ignoreCase = true) }
-                .sortedByDescending { it.isVerifiedNative }
-                .firstOrNull()
+            }.sortedWith(
+                compareByDescending<AudioAsset> {
+                    !activePathwayId.isNullOrBlank() && it.pathwayId.equals(activePathwayId, ignoreCase = true)
+                }.thenByDescending { it.isVerifiedNative }
+            ).firstOrNull()
         }
 
         /**
@@ -225,9 +266,15 @@ class AudioRepository(
             isFilePlayable: (AudioAsset) -> Boolean
         ): AudioAsset? {
             return assets
-                .filter { it.pathwayId == pathwayId && isFilePlayable(it) }
+                .filter { it.pathwayId.equals(pathwayId, ignoreCase = true) && isFilePlayable(it) }
                 .sortedByDescending { it.isVerifiedNative }
                 .firstOrNull()
+        }
+
+        private fun isPathwayCompatible(asset: AudioAsset, activePathwayId: String?): Boolean {
+            if (activePathwayId.isNullOrBlank()) return true
+            if (asset.pathwayId.isBlank()) return true
+            return asset.pathwayId.equals(activePathwayId, ignoreCase = true)
         }
     }
 }

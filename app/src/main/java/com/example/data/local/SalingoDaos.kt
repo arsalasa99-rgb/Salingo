@@ -51,27 +51,6 @@ data class DictionaryEntryEntity(
     val verifiedAudioPath: String? = null
 )
 
-@Dao
-interface PathwayProgressDao {
-    @Query("SELECT * FROM pathway_progress")
-    fun observeAllProgress(): Flow<List<PathwayProgressEntity>>
-
-    @Query("SELECT * FROM pathway_progress WHERE pathwayId = :pathwayId LIMIT 1")
-    suspend fun getProgress(pathwayId: String): PathwayProgressEntity?
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertProgress(entity: PathwayProgressEntity)
-}
-
-@Dao
-interface LearningHistoryDao {
-    @Query("SELECT * FROM learning_history ORDER BY completedAtMillis DESC LIMIT 50")
-    fun observeRecentHistory(): Flow<List<LearningHistoryEntity>>
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertHistory(entity: LearningHistoryEntity)
-}
-
 @Entity(tableName = "audio_assets")
 data class AudioAssetEntity(
     @PrimaryKey val id: String,
@@ -92,6 +71,40 @@ data class AudioAssetEntity(
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
+
+@Entity(
+    tableName = "vocabulary_mastery",
+    primaryKeys = ["pathwayId", "entryId"]
+)
+data class VocabularyMasteryEntity(
+    val pathwayId: String,
+    val entryId: String,
+    val correctCount: Int = 0,
+    val wrongCount: Int = 0,
+    val needsReview: Boolean = false,
+    val lastAttemptMillis: Long = System.currentTimeMillis()
+)
+
+@Dao
+interface PathwayProgressDao {
+    @Query("SELECT * FROM pathway_progress")
+    fun observeAllProgress(): Flow<List<PathwayProgressEntity>>
+
+    @Query("SELECT * FROM pathway_progress WHERE pathwayId = :pathwayId LIMIT 1")
+    suspend fun getProgress(pathwayId: String): PathwayProgressEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertProgress(entity: PathwayProgressEntity)
+}
+
+@Dao
+interface LearningHistoryDao {
+    @Query("SELECT * FROM learning_history ORDER BY completedAtMillis DESC LIMIT 50")
+    fun observeRecentHistory(): Flow<List<LearningHistoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertHistory(entity: LearningHistoryEntity)
+}
 
 @Dao
 interface DictionaryDao {
@@ -121,4 +134,19 @@ interface AudioAssetDao {
 
     @Query("DELETE FROM audio_assets WHERE id = :id")
     suspend fun deleteById(id: String)
+}
+
+@Dao
+interface VocabularyMasteryDao {
+    @Query("SELECT * FROM vocabulary_mastery")
+    fun observeAllMastery(): Flow<List<VocabularyMasteryEntity>>
+
+    @Query("SELECT * FROM vocabulary_mastery WHERE pathwayId = :pathwayId ORDER BY needsReview DESC, wrongCount DESC, lastAttemptMillis ASC")
+    suspend fun getMasteryForPathway(pathwayId: String): List<VocabularyMasteryEntity>
+
+    @Query("SELECT * FROM vocabulary_mastery WHERE pathwayId = :pathwayId AND entryId = :entryId LIMIT 1")
+    suspend fun getMasteryRecord(pathwayId: String, entryId: String): VocabularyMasteryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMastery(entity: VocabularyMasteryEntity)
 }

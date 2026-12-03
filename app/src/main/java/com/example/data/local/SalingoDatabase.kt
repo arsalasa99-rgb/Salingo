@@ -12,9 +12,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PathwayProgressEntity::class,
         LearningHistoryEntity::class,
         DictionaryEntryEntity::class,
-        AudioAssetEntity::class
+        AudioAssetEntity::class,
+        VocabularyMasteryEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class SalingoDatabase : RoomDatabase() {
@@ -22,6 +23,7 @@ abstract class SalingoDatabase : RoomDatabase() {
     abstract fun learningHistoryDao(): LearningHistoryDao
     abstract fun dictionaryDao(): DictionaryDao
     abstract fun audioAssetDao(): AudioAssetDao
+    abstract fun vocabularyMasteryDao(): VocabularyMasteryDao
 
     companion object {
         @Volatile
@@ -56,6 +58,24 @@ abstract class SalingoDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vocabulary_mastery` (
+                        `pathwayId` TEXT NOT NULL,
+                        `entryId` TEXT NOT NULL,
+                        `correctCount` INTEGER NOT NULL,
+                        `wrongCount` INTEGER NOT NULL,
+                        `needsReview` INTEGER NOT NULL,
+                        `lastAttemptMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`pathwayId`, `entryId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): SalingoDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -63,7 +83,7 @@ abstract class SalingoDatabase : RoomDatabase() {
                     SalingoDatabase::class.java,
                     "salingo_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

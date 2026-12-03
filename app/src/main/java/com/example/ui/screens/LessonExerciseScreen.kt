@@ -107,9 +107,11 @@ private enum class FeedbackState { NONE, CORRECT, INCORRECT }
 @Composable
 fun LessonExerciseScreen(
     level: CurriculumLevel,
+    activePathwayId: String = level.pathwayId,
     currentStreak: StreakInfo,
     willCompleteUnit: Boolean = false,
-    resolveExerciseAudio: (lessonId: String, highlightText: String, correctAnswer: String) -> AudioAsset? = { _, _, _ -> null },
+    resolveExerciseAudio: (lessonId: String, highlightText: String, correctAnswer: String, vocabularyEntryId: String, pathwayId: String) -> AudioAsset? = { _, _, _, _, _ -> null },
+    onQuestionEvaluated: (vocabularyEntryId: String, isCorrect: Boolean) -> Unit = { _, _ -> },
     onLessonFinished: (correctCount: Int, totalCount: Int) -> Unit,
     onExit: () -> Unit
 ) {
@@ -242,6 +244,10 @@ fun LessonExerciseScreen(
                 matchedSasakItems.size == currentQuestion.matchPairs.size
         }
 
+        if (currentQuestion.vocabularyEntryId.isNotBlank()) {
+            onQuestionEvaluated(currentQuestion.vocabularyEntryId, isCorrect)
+        }
+
         if (isCorrect) {
             correctCount += 1
             feedbackState = FeedbackState.CORRECT
@@ -324,11 +330,29 @@ fun LessonExerciseScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 8.dp)
             ) {
-                SectionHeaderTag(
-                    label = currentQuestion.format.label.uppercase(),
-                    backgroundColor = TenunGoldSoft,
-                    contentColor = DarkBurgundy
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SectionHeaderTag(
+                        label = currentQuestion.format.label.uppercase(),
+                        backgroundColor = TenunGoldSoft,
+                        contentColor = DarkBurgundy
+                    )
+                    if (currentQuestion.isReviewItem) {
+                        SectionHeaderTag(
+                            label = "ULANGI KATA SULIT",
+                            backgroundColor = DarkBurgundy,
+                            contentColor = WarmIvory
+                        )
+                    } else if (currentQuestion.registerLabel.isNotBlank()) {
+                        SectionHeaderTag(
+                            label = currentQuestion.registerLabel,
+                            backgroundColor = SageGreenSoft,
+                            contentColor = SageGreenDark
+                        )
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
 
                 Text(
@@ -343,7 +367,9 @@ fun LessonExerciseScreen(
                 val questionAudio = resolveExerciseAudio(
                     level.id,
                     currentQuestion.highlightText,
-                    currentQuestion.correctAnswer
+                    currentQuestion.correctAnswer,
+                    currentQuestion.vocabularyEntryId,
+                    activePathwayId
                 )
 
                 when (currentQuestion.format) {

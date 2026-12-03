@@ -91,6 +91,8 @@ fun LanguageSelectionScreen(
     currentActivePathwayId: String,
     allProgress: Map<String, PathwayProgressState>,
     canNavigateBack: Boolean,
+    corpusCountsByPathway: Map<String, Int> = emptyMap(),
+    unmappedEntriesCount: Int = 0,
     resolvePathwayAudio: (String) -> AudioAsset? = { null },
     onNavigateBack: () -> Unit,
     onConfirmPathway: (String) -> Unit
@@ -192,11 +194,13 @@ fun LanguageSelectionScreen(
                     val isSelected = pendingPathwayId == pathway.id
                     val progress = allProgress[pathway.id]
                     val previewAudio = resolvePathwayAudio(pathway.id)
+                    val dbCount = corpusCountsByPathway[pathway.id] ?: 0
                     PathwayOptionCard(
                         index = index + 1,
                         pathway = pathway,
                         isSelected = isSelected,
                         completedLevelsCount = progress?.completedLevelIds?.size ?: 0,
+                        corpusEntryCount = dbCount,
                         previewAudio = previewAudio,
                         onSelect = {
                             if (pathway.isSelectable) {
@@ -213,8 +217,13 @@ fun LanguageSelectionScreen(
                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
                         border = BorderStroke(1.dp, TenunGold.copy(alpha = 0.4f))
                     ) {
+                        val unmappedSuffix = if (unmappedEntriesCount > 0) {
+                            " Sebanyak $unmappedEntriesCount entri kamus umum yang belum memiliki penanda dialek tetap dijaga sebagai 'Belum Terpetakan' di halaman Kamus dan tidak dipaksakan masuk ke dialek tertentu."
+                        } else {
+                            ""
+                        }
                         Text(
-                            text = "Catatan Linguistik: Basa Sasak Alus adalah tingkatan tutur kesantunan (speech register) lintas wilayah, bukan dialek geografis. Progres tiap jalur disimpan terpisah sehingga kamu bebas menambah atau berganti jalur kapan saja.",
+                            text = "Catatan Linguistik: Basa Sasak Alus adalah tingkatan tutur kesantunan (speech register) lintas wilayah, bukan dialek geografis. Progres tiap jalur disimpan terpisah sehingga kamu bebas berganti jalur kapan saja.$unmappedSuffix",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(14.dp)
@@ -253,6 +262,7 @@ private fun PathwayOptionCard(
     pathway: LearningPathway,
     isSelected: Boolean,
     completedLevelsCount: Int,
+    corpusEntryCount: Int,
     previewAudio: AudioAsset?,
     onSelect: () -> Unit
 ) {
@@ -375,6 +385,19 @@ private fun PathwayOptionCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = SoftBurgundy
                     )
+                    if (corpusEntryCount > 0 && pathway.isSelectable) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = if (pathway.id == SasakLinguisticCatalog.PATHWAY_BASA_ALUS) {
+                                "Basis data aktif: $corpusEntryCount entri murni ragam Alus"
+                            } else {
+                                "Basis data aktif: $corpusEntryCount entri belajar terverifikasi"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = SageGreenDark
+                        )
+                    }
 
                     if (!pathway.samplePhraseSasak.isNullOrBlank()) {
                         Spacer(Modifier.height(8.dp))

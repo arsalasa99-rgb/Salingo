@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import com.example.data.linguistic.CurriculumCatalog
 import com.example.data.linguistic.SasakLinguisticCatalog
+import com.example.data.local.BigDictionaryDatabase
 import com.example.data.local.DictionaryDao
 import com.example.data.local.DictionaryEntryEntity
 import com.example.data.local.LearningHistoryDao
@@ -10,32 +11,46 @@ import com.example.data.local.PathwayProgressDao
 import com.example.data.local.PathwayProgressEntity
 import com.example.data.local.UserPreferencesStore
 import com.example.data.local.UserPrefsSnapshot
+import com.example.data.local.VocabularyMasteryDao
+import com.example.data.local.VocabularyMasteryEntity
+import com.example.data.model.BigDictionaryStats
 import com.example.data.model.CurriculumLevel
+import com.example.data.model.CurriculumSection
 import com.example.data.model.DictionaryEntry
+import com.example.data.model.DictionarySearchResult
 import com.example.data.model.LearningHistoryItem
 import com.example.data.model.PathwayProgressState
+import com.example.data.model.SearchDirection
 import com.example.data.model.SpeechRegister
 import com.example.data.model.StreakInfo
 import com.example.data.model.ValidationStatus
+import com.example.data.model.VocabularyMasteryRecord
 import com.example.data.remote.FirestoreSyncRepository
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import java.util.UUID
 
 /**
- * Offline-first repository backed by Room + DataStore, with seamless Firestore cloud sync
- * whenever the user is signed in with Google.
+ * Centralized offline-first repository combining:
+ * 1. Bundled SALINGO Big Dictionary SQLite database (`salingo_dictionary.sqlite`, 14,280+ entries)
+ * 2. Local Room persistence (independent pathway progress, learning history, imported entries,
+ *    and per-pathway vocabulary mastery / missed-word review state)
+ * 3. DataStore preferences & optional Firestore cloud sync when signed in with Google.
  */
 class SalingoRepository(
     private val progressDao: PathwayProgressDao,
     private val historyDao: LearningHistoryDao,
     private val dictionaryDao: DictionaryDao,
+    private val masteryDao: VocabularyMasteryDao,
+    private val bigDictionaryDb: BigDictionaryDatabase,
     private val prefsStore: UserPreferencesStore,
     private val firestoreSync: FirestoreSyncRepository?
 ) {
@@ -80,6 +95,23 @@ class SalingoRepository(
             }
         }
 
+    val allVocabularyMastery: Flow<List<VocabularyMasteryRecord>> =
+        masteryDao.observeAllMastery().map { entities ->
+            entities.map {
+                VocabularyMasteryRecord(
+                    pathwayId = it.pathwayId,
+                    entryId = it.entryId,
+                    correctCount = it.correctCount,
+                    wrongCount = it.wrongCount,
+                    needsReview = it.needsReview,
+                    lastAttemptMillis = it.lastAttemptMillis
+                )
+            }
+        }
+
+    /**
+     * Local Room curated / user-imported entries (also used by AudioManagementScreen quick picker).
+     */
     val dictionaryEntries: Flow<List<DictionaryEntry>> =
         dictionaryDao.observeAllEntries().map { entities ->
             if (entities.isEmpty()) {
@@ -95,10 +127,122 @@ class SalingoRepository(
         }
     }
 
+    suspend fun getBigDictionaryStats(): BigDictionaryStats = withContext(Dispatchers.IO) {
+        bigDictionaryDb.getCorpusStats()
+    }
+
+    /**
+     * Loads the dialect-filtered, learning-eligible entries directly from the Big Dictionary SQLite
+     * database (strictly excluding unmapped rows and enforcing ALUS-only for Basa Sasak Alus).
+     */
+    suspend fun getLearningEntriesForPathway(pathwayId: String): List<DictionaryEntry> = withContext(Dispatchers.IO) {
+        bigDictionaryDb.getLearningEntriesForPathway(pathwayId)
+    }
+
+    /**
+     * Fetches full Big Dictionary entries by IDs (for Guidebook & Audio detail linking).
+     */
+    suspend fun getEntriesByIds(entryIds: List<String>): Map<String, DictionaryEntry> = withContext(Dispatchers.IO) {
+        bigDictionaryDb.getEntriesByIds(entryIds)
+    }
+
+    /**
+     * Fast, indexed, offline search over the entire 14,360-entry Big Dictionary SQLite database,
+     * merged cleanly with any user-imported Room entries.
+     */
+    suspend fun searchBigDictionary(
+        query: String = "",
+        direction: SearchDirection = SearchDirection.ALL,
+        pathwayId: String? = null,
+        unmappedOnly: Boolean = false,
+        register: SpeechRegister? = null,
+        posCode: String? = null,
+        sourceId: String? = null,
+        validationFilter: String? = null,
+        audioEntryIdsOnly: Set<String>? = null,
+        limit: Int = 80,
+        offset: Int = 0
+    ): DictionarySearchResult = withContext(Dispatchers.IO) {
+        val dbResult = bigDictionaryDb.searchEntries(
+            query = query,
+            direction = direction,
+            pathwayId = pathwayId,
+            unmappedOnly = unmappedOnly,
+            register = register,
+            posCode = posCode,
+            sourceId = sourceId,
+            validationFilter = validationFilter,
+            audioEntryIdsOnly = audioEntryIdsOnly,
+            limit = limit,
+            offset = offset
+        )
+
+        // Include any user-imported Room entries (entryId not already in Big DB) on page 0
+        if (offset == 0 && sourceId == null) {
+            val roomEntries = dictionaryDao.observeAllEntries().first()
+                .map { it.toDomain() }
+                .filter { it.entryId.startsWith("imp_") }
+            if (roomEntries.isNotEmpty()) {
+                val q = query.trim().lowercase()
+                val matchingImported = roomEntries.filter { entry ->
+                    val matchesQ = q.isEmpty() ||
+                        entry.normalizedDisplayForm.lowercase().contains(q) ||
+                        entry.indonesianMeaning.lowercase().contains(q)
+                    val matchesReg = register == null || entry.speechRegister == register
+                    val matchesPathway = if (unmappedOnly) {
+                        entry.pathwayIds.isEmpty()
+                    } else {
+                        pathwayId == null || pathwayId in entry.pathwayIds
+                    }
+                    val matchesAudio = audioEntryIdsOnly == null || entry.entryId in audioEntryIdsOnly
+                    matchesQ && matchesReg && matchesPathway && matchesAudio
+                }
+                if (matchingImported.isNotEmpty()) {
+                    return@withContext DictionarySearchResult(
+                        entries = matchingImported + dbResult.entries,
+                        totalMatches = dbResult.totalMatches + matchingImported.size,
+                        hasMore = dbResult.hasMore
+                    )
+                }
+            }
+        }
+        dbResult
+    }
+
     suspend fun importDictionaryEntries(entries: List<DictionaryEntry>): Int {
         if (entries.isEmpty()) return 0
-        dictionaryDao.insertAll(entries.map { it.toEntity() })
-        return entries.size
+        val tagged = entries.map { e ->
+            if (e.entryId.startsWith("imp_") || e.entryId.startsWith("ss_")) e
+            else e.copy(entryId = "imp_${e.entryId}")
+        }
+        dictionaryDao.insertAll(tagged.map { it.toEntity() })
+        return tagged.size
+    }
+
+    /**
+     * Records per-vocabulary-item answer outcome for spaced-repetition review per pathway.
+     */
+    suspend fun recordVocabularyAnswer(
+        pathwayId: String,
+        entryId: String,
+        isCorrect: Boolean
+    ) {
+        if (pathwayId.isBlank() || entryId.isBlank()) return
+        val existing = masteryDao.getMasteryRecord(pathwayId, entryId)
+        val nextCorrect = (existing?.correctCount ?: 0) + if (isCorrect) 1 else 0
+        val nextWrong = (existing?.wrongCount ?: 0) + if (isCorrect) 0 else 1
+        // Mark needsReview when answered wrong; clear once answered right more than wrong
+        val nextNeedsReview = if (!isCorrect) true else (nextCorrect < nextWrong + 1)
+        masteryDao.upsertMastery(
+            VocabularyMasteryEntity(
+                pathwayId = pathwayId,
+                entryId = entryId,
+                correctCount = nextCorrect,
+                wrongCount = nextWrong,
+                needsReview = nextNeedsReview,
+                lastAttemptMillis = System.currentTimeMillis()
+            )
+        )
     }
 
     suspend fun completeOnboarding(
@@ -167,9 +311,13 @@ class SalingoRepository(
         level: CurriculumLevel,
         correctCount: Int,
         totalCount: Int,
+        activeCurriculum: List<CurriculumSection>? = null,
         todayDateIso: String = currentDateIso()
     ): StreakInfo {
-        val curriculum = CurriculumCatalog.buildCurriculumForPathway(pathwayId)
+        val curriculum = activeCurriculum ?: CurriculumCatalog.buildCurriculumForPathway(
+            pathwayId = pathwayId,
+            databaseEntries = getLearningEntriesForPathway(pathwayId)
+        )
         val allLevels = curriculum.flatMap { it.units }.flatMap { it.levels }
 
         val existing = progressDao.getProgress(pathwayId)
@@ -241,7 +389,6 @@ class SalingoRepository(
             lastActivityDate = updatedStreak.lastActivityDate
         )
 
-        // Cloud sync if authenticated with Google
         val domainProgress = PathwayProgressState(
             pathwayId = pathwayId,
             completedLevelIds = completedLevels,
@@ -262,7 +409,6 @@ class SalingoRepository(
         val sync = firestoreSync ?: return
         if (uid.isBlank() || Firebase.auth.currentUser?.uid != uid) return
 
-        // Push local baseline to cloud safely, or hydrate if cloud already exists
         syncProfileIfSignedIn()
         val localProgress = progressDao.observeAllProgress().first()
         localProgress.forEach { entity ->

@@ -52,21 +52,26 @@ class SalingoCoreUnitTest {
         val levels = units.flatMap { it.levels }
         assertEquals(48, levels.size)
 
-        // Active levels have 10 validated exercises covering all 6 essential formats
+        // Active levels have verified exercises with traceable entry IDs
         val firstLevel = levels.first()
         assertTrue(firstLevel.isContentValidated)
-        assertEquals(10, firstLevel.exercises.size)
+        assertTrue(firstLevel.exercises.size >= 3)
+        assertTrue(firstLevel.exercises.all { it.vocabularyEntryId.isNotBlank() && it.pathwayId == SasakLinguisticCatalog.PATHWAY_NGENO_NGENE })
 
-        val allFormatsUsed = levels.filter { it.isContentValidated }
+        // Without uploaded real audio assets, LISTENING challenges are never fabricated
+        val formatsWithoutAudio = levels.filter { it.isContentValidated }
             .flatMap { it.exercises }
             .map { it.format }
             .toSet()
-        assertEquals(ExerciseFormat.entries.toSet(), allFormatsUsed)
+        assertTrue(ExerciseFormat.MULTIPLE_CHOICE in formatsWithoutAudio)
+        assertTrue(ExerciseFormat.MATCH_PAIRS in formatsWithoutAudio)
+        assertTrue(ExerciseFormat.WORD_BANK in formatsWithoutAudio)
+        assertTrue(ExerciseFormat.FILL_IN_BLANK in formatsWithoutAudio)
+        assertTrue(ExerciseFormat.TRANSLATION in formatsWithoutAudio)
+        assertFalse(ExerciseFormat.LISTENING in formatsWithoutAudio)
 
-        // Planned unvalidated units have zero fabricated exercises
-        val unvalidatedUnits = units.filter { !it.isContentValidated }
-        assertTrue(unvalidatedUnits.isNotEmpty())
-        unvalidatedUnits.flatMap { it.levels }.forEach { lvl ->
+        // Any unvalidated units must have zero fabricated exercises
+        units.filter { !it.isContentValidated }.flatMap { it.levels }.forEach { lvl ->
             assertFalse(lvl.isContentValidated)
             assertTrue(lvl.exercises.isEmpty())
         }

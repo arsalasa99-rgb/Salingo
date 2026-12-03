@@ -28,10 +28,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Book
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FilterListOff
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Verified
@@ -43,8 +43,10 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -73,7 +75,9 @@ import com.example.audio.audio_metadata.AudioAsset
 import com.example.audio.audio_player.LocalLearningAudio
 import com.example.audio.audio_player.LocalSalingoSfx
 import com.example.data.linguistic.SasakLinguisticCatalog
+import com.example.data.model.BigDictionaryStats
 import com.example.data.model.DictionaryEntry
+import com.example.data.model.DictionarySearchResult
 import com.example.data.model.SearchDirection
 import com.example.data.model.SpeechRegister
 import com.example.data.model.ValidationStatus
@@ -95,20 +99,49 @@ import com.example.ui.theme.TenunGold
 import com.example.ui.theme.TenunGoldDark
 import com.example.ui.theme.TenunGoldSoft
 import com.example.ui.theme.WarmIvory
+import java.text.NumberFormat
+import java.util.Locale
+
+private val posFilterOptions = listOf(
+    "n" to "Nomina (n)",
+    "v" to "Verba (v)",
+    "a" to "Adjektiva (a)",
+    "adv" to "Adverbia (adv)",
+    "pron" to "Pronomina (pron)",
+    "num" to "Bilangan (num)",
+    "p" to "Partikel (p)"
+)
+
+private val sourceFilterOptions = listOf(
+    "KAMUS_2017_KANTOR_BAHASA_NTB" to "Kamus NTB 2017",
+    "KAMUS_2025_SELONG" to "Kec. Selong 2025",
+    "KAMUS_SASAK_HALUS_WENDI" to "Sasak Halus (Wendi)"
+)
+
+private val validationFilterOptions = listOf(
+    "VERIFIED" to "Terverifikasi",
+    "CANDIDATE_EXTRACT" to "Kandidat Ekstraksi",
+    "REVIEW_REQUIRED" to "Perlu Review"
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DictionaryScreen(
-    entries: List<DictionaryEntry>,
-    totalEntriesCount: Int,
+    searchResult: DictionarySearchResult,
+    stats: BigDictionaryStats,
     filter: DictionaryFilterState,
-    availableDialects: List<String>,
+    isLoading: Boolean,
     resolveAudio: (DictionaryEntry) -> AudioAsset?,
     onQueryChange: (String) -> Unit,
     onDirectionChange: (SearchDirection) -> Unit,
     onPathwayFilterChange: (String?) -> Unit,
-    onDialectFilterChange: (String?) -> Unit,
+    onToggleUnmapped: () -> Unit,
     onRegisterFilterChange: (SpeechRegister?) -> Unit,
+    onPosFilterChange: (String?) -> Unit,
+    onSourceFilterChange: (String?) -> Unit,
+    onValidationFilterChange: (String?) -> Unit,
+    onToggleOnlyWithAudio: () -> Unit,
+    onLoadMore: () -> Unit,
     onClearFilters: () -> Unit,
     onImportData: (rawText: String, isJson: Boolean) -> Unit
 ) {
@@ -117,15 +150,23 @@ fun DictionaryScreen(
     val listState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val learningAudio = LocalLearningAudio.current
     val sfx = LocalSalingoSfx.current
+    val nf = remember { NumberFormat.getIntegerInstance(Locale("in", "ID")) }
 
     DisposableEffect(Unit) {
         onDispose { learningAudio?.stop() }
     }
 
+    val entries = searchResult.entries
+    val totalIndexed = stats.totalIndexedEntries.coerceAtLeast(searchResult.totalMatches)
+
     val hasActiveFilters = filter.query.isNotBlank() ||
         filter.selectedPathwayId != null ||
-        filter.selectedDialectOrRegion != null ||
+        filter.unmappedOnly ||
         filter.selectedRegister != null ||
+        filter.selectedPosCode != null ||
+        filter.selectedSourceId != null ||
+        filter.selectedValidationFilter != null ||
+        filter.onlyWithAudio ||
         filter.direction != SearchDirection.ALL
 
     Column(
@@ -159,7 +200,7 @@ fun DictionaryScreen(
                             color = WarmIvory
                         )
                         Text(
-                            text = "Rujukan Kamus NTB 2017 & Kec. Selong 2025 ($totalEntriesCount entri)",
+                            text = "Big Database Kamus Sasak • ${nf.format(totalIndexed)} entri luring",
                             style = MaterialTheme.typography.labelSmall,
                             color = TenunGold
                         )
@@ -219,7 +260,15 @@ fun DictionaryScreen(
             }
         }
 
-        // Unified Scrollable Dictionary Area (Filters + Entry List scroll seamlessly together)
+        if (isLoading) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth(),
+                color = TenunGold,
+                trackColor = DustyRose
+            )
+        }
+
+        // Unified Scrollable Dictionary Area
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -284,7 +333,7 @@ fun DictionaryScreen(
                             }
                         }
 
-                        // Row 2: Learning Pathway + Dialect filters
+                        // Row 2: Dialect Pathways + Unmapped + Audio Availability
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -294,7 +343,7 @@ fun DictionaryScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             SasakLinguisticCatalog.learningPathways.filter { it.isSelectable }.forEach { pathway ->
-                                val active = filter.selectedPathwayId == pathway.id
+                                val active = filter.selectedPathwayId == pathway.id && !filter.unmappedOnly
                                 FilterChip(
                                     selected = active,
                                     onClick = {
@@ -305,19 +354,92 @@ fun DictionaryScreen(
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = SageGreenDark,
                                         selectedLabelColor = WarmIvory
-                                    )
+                                    ),
+                                    modifier = Modifier.testTag("dict_pathway_${pathway.id}")
                                 )
                             }
 
-                            availableDialects.take(6).forEach { dialect ->
-                                val active = filter.selectedDialectOrRegion == dialect
+                            FilterChip(
+                                selected = filter.unmappedOnly,
+                                onClick = {
+                                    sfx?.playOptionSelect()
+                                    onToggleUnmapped()
+                                },
+                                label = { Text("Belum Terpetakan", style = MaterialTheme.typography.labelSmall) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = SoftBurgundy,
+                                    selectedLabelColor = WarmIvory
+                                ),
+                                modifier = Modifier.testTag("dict_filter_unmapped")
+                            )
+
+                            FilterChip(
+                                selected = filter.onlyWithAudio,
+                                onClick = {
+                                    sfx?.playOptionSelect()
+                                    onToggleOnlyWithAudio()
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GraphicEq,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = { Text("Ada Audio", style = MaterialTheme.typography.labelSmall) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = DarkBurgundy,
+                                    selectedLabelColor = TenunGold
+                                ),
+                                modifier = Modifier.testTag("dict_filter_audio")
+                            )
+                        }
+
+                        // Row 3: Source Dictionary + Validation Status + Word Class
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            sourceFilterOptions.forEach { (sid, label) ->
+                                val active = filter.selectedSourceId == sid
                                 FilterChip(
                                     selected = active,
                                     onClick = {
                                         sfx?.playOptionSelect()
-                                        onDialectFilterChange(if (active) null else dialect)
+                                        onSourceFilterChange(if (active) null else sid)
                                     },
-                                    label = { Text(dialect, style = MaterialTheme.typography.labelSmall) }
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("dict_source_$sid")
+                                )
+                            }
+
+                            validationFilterOptions.forEach { (vf, label) ->
+                                val active = filter.selectedValidationFilter == vf
+                                FilterChip(
+                                    selected = active,
+                                    onClick = {
+                                        sfx?.playOptionSelect()
+                                        onValidationFilterChange(if (active) null else vf)
+                                    },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("dict_val_$vf")
+                                )
+                            }
+
+                            posFilterOptions.forEach { (code, label) ->
+                                val active = filter.selectedPosCode == code
+                                FilterChip(
+                                    selected = active,
+                                    onClick = {
+                                        sfx?.playOptionSelect()
+                                        onPosFilterChange(if (active) null else code)
+                                    },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("dict_pos_$code")
                                 )
                             }
                         }
@@ -331,7 +453,7 @@ fun DictionaryScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Menampilkan ${entries.size} kosakata",
+                                text = "Menampilkan ${nf.format(entries.size)} dari ${nf.format(searchResult.totalMatches)} entri",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -355,7 +477,7 @@ fun DictionaryScreen(
                     }
                 }
 
-                if (entries.isEmpty()) {
+                if (entries.isEmpty() && !isLoading) {
                     item(key = "dictionary_empty_state") {
                         Column(
                             modifier = Modifier
@@ -380,7 +502,7 @@ fun DictionaryScreen(
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "Coba kata kunci lain atau ubah filter dialek dan tingkatan tutur.",
+                                text = "Coba kata kunci lain atau ubah filter dialek, sumber kamus, dan tingkatan tutur.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -405,6 +527,35 @@ fun DictionaryScreen(
                                     selectedEntry = entry
                                 }
                             )
+                        }
+                    }
+
+                    if (searchResult.hasMore) {
+                        item(key = "dictionary_load_more") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        sfx?.playButtonTap()
+                                        onLoadMore()
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.5.dp, DarkBurgundy),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("dictionary_load_more_button")
+                                ) {
+                                    Text(
+                                        text = "Muat Lebih Banyak (${nf.format(searchResult.totalMatches - entries.size)} tersisa)",
+                                        fontWeight = FontWeight.Bold,
+                                        color = DarkBurgundy
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -451,6 +602,7 @@ private fun DictionaryEntryCard(
     val (regBg, regFg) = when (entry.speechRegister) {
         SpeechRegister.ALUS -> DarkBurgundy to WarmIvory
         SpeechRegister.BIASA -> TenunGoldSoft to TenunGoldDark
+        SpeechRegister.KASAR -> DustyRose to SoftBurgundy
         SpeechRegister.UMUM -> SageGreenSoft to SageGreenDark
     }
 
@@ -492,10 +644,13 @@ private fun DictionaryEntryCard(
                         text = entry.indonesianMeaning,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
+                Spacer(Modifier.width(8.dp))
                 SectionHeaderTag(
                     label = entry.speechRegister.displayLabel,
                     backgroundColor = regBg,
@@ -511,7 +666,7 @@ private fun DictionaryEntryCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${entry.dialectOrSubdialectLabel} • ${entry.regionalLabel}",
+                    text = "${entry.dialectOrSubdialectLabel} • ${entry.sourcePage}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -605,7 +760,7 @@ private fun DictionaryDetailSheet(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Pelafalan: ${entry.pronunciationNote}",
+                    text = "Pelafalan / Fonetik: ${entry.pronunciationNote}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = SoftBurgundy
                 )
@@ -648,6 +803,36 @@ private fun DictionaryDetailSheet(
         DetailMetaRow("Tingkatan Tutur", entry.speechRegister.displayLabel)
         DetailMetaRow("Sumber Kamus", entry.sourceDocument)
         DetailMetaRow("Referensi Halaman", entry.sourcePage)
+        DetailMetaRow("Kualitas Ekstraksi", entry.extractionQuality)
+        DetailMetaRow(
+            "Status Pemetaan",
+            if (entry.isUnmapped) "Belum Terpetakan (tidak masuk latihan dialek)" else "Terpetakan (${entry.pathwayIds.size} jalur)"
+        )
+
+        if (entry.rawEntryText.isNotBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        text = "Teks Asli Sumber Kamus",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = SoftBurgundy
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = entry.rawEntryText.take(420),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
 
         Spacer(Modifier.height(14.dp))
         if (audioAsset != null) {

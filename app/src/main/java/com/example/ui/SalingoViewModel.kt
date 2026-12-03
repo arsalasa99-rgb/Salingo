@@ -10,22 +10,30 @@ import com.example.data.linguistic.CurriculumCatalog
 import com.example.data.linguistic.DictionaryImportExport
 import com.example.data.linguistic.SasakLinguisticCatalog
 import com.example.data.local.UserPrefsSnapshot
+import com.example.data.model.BigDictionaryStats
 import com.example.data.model.CurriculumLevel
 import com.example.data.model.CurriculumSection
 import com.example.data.model.CurriculumUnit
 import com.example.data.model.DictionaryEntry
+import com.example.data.model.DictionarySearchResult
 import com.example.data.model.LearningHistoryItem
 import com.example.data.model.LearningPathway
 import com.example.data.model.PathwayProgressState
 import com.example.data.model.SearchDirection
 import com.example.data.model.SpeechRegister
 import com.example.data.model.StreakInfo
+import com.example.data.model.VocabularyMasteryRecord
 import com.example.data.repository.SalingoRepository
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -33,8 +41,12 @@ data class DictionaryFilterState(
     val query: String = "",
     val direction: SearchDirection = SearchDirection.ALL,
     val selectedPathwayId: String? = null,
-    val selectedDialectOrRegion: String? = null,
-    val selectedRegister: SpeechRegister? = null
+    val unmappedOnly: Boolean = false,
+    val selectedRegister: SpeechRegister? = null,
+    val selectedPosCode: String? = null,
+    val selectedSourceId: String? = null,
+    val selectedValidationFilter: String? = null,
+    val onlyWithAudio: Boolean = false
 )
 
 data class SalingoAppUiState(
@@ -45,74 +57,199 @@ data class SalingoAppUiState(
     val allProgress: Map<String, PathwayProgressState> = emptyMap(),
     val activeProgress: PathwayProgressState = PathwayProgressState(SasakLinguisticCatalog.PATHWAY_NGENO_NGENE),
     val recentHistory: List<LearningHistoryItem> = emptyList(),
+    val activePathwayVocabById: Map<String, DictionaryEntry> = SasakLinguisticCatalog.entryById,
     val allDictionaryEntries: List<DictionaryEntry> = SasakLinguisticCatalog.dictionaryEntries,
-    val filteredDictionaryEntries: List<DictionaryEntry> = SasakLinguisticCatalog.dictionaryEntries,
+    val dictionarySearchResult: DictionarySearchResult = DictionarySearchResult(),
+    val dictionaryStats: BigDictionaryStats = BigDictionaryStats(),
     val dictionaryFilter: DictionaryFilterState = DictionaryFilterState(),
-    val availableDialectsAndRegions: List<String> = emptyList(),
+    val isDictionaryLoading: Boolean = false,
     val audioAssets: List<AudioAsset> = emptyList(),
+    val vocabularyMastery: List<VocabularyMasteryRecord> = emptyList(),
     val statusBannerMessage: String? = null
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class SalingoViewModel(
     private val repository: SalingoRepository,
     private val audioRepository: AudioRepository
 ) : ViewModel() {
 
     private val _dictionaryFilter = MutableStateFlow(DictionaryFilterState())
+    private val _dictionaryPageLimit = MutableStateFlow(DEFAULT_DICT_PAGE_SIZE)
+    private val _dictionaryRefreshTick = MutableStateFlow(0)
+    private val _dictionarySearchResult = MutableStateFlow(DictionarySearchResult())
+    private val _isDictionaryLoading = MutableStateFlow(false)
+    private val _dictionaryStats = MutableStateFlow(BigDictionaryStats())
     private val _statusBanner = MutableStateFlow<String?>(null)
     private val _lastStreakCelebration = MutableStateFlow<StreakInfo?>(null)
     val lastStreakCelebration: StateFlow<StreakInfo?> = _lastStreakCelebration.asStateFlow()
 
+    // Cache loaded learning pools by pathwayId to avoid redundant SQLite reads when toggling
+    private val pathwayPoolCache = mutableMapOf<String, List<DictionaryEntry>>()
+
     init {
         viewModelScope.launch {
             repository.ensureDictionarySeeded()
+            try {
+                _dictionaryStats.value = repository.getBigDictionaryStats()
+            } catch (_: Exception) {
+                // Keep defaults gracefully if DB is unavailable in isolated preview
+            }
+        }
+
+        // Reactive indexed SQLite query for Dictionary screen (never loads all 14,360 rows into RAM)
+        viewModelScope.launch {
+            combine(
+                _dictionaryFilter,
+                _dictionaryPageLimit,
+                audioRepository.allAudioAssets,
+                _dictionaryRefreshTick
+            ) { filter, limit, assets, _ ->
+                Triple(filter, limit, assets)
+            }.collect { (filter, limit, assets) ->
+                _isDictionaryLoading.value = true
+                try {
+                    val audioEntryIds = if (filter.onlyWithAudio) {
+                        assets
+                            .filter { it.vocabularyEntryId.isNotBlank() && isAudioPlayable(it) }
+                            .map { it.vocabularyEntryId }
+                            .toSet()
+                    } else {
+                        null
+                    }
+                    val result = repository.searchBigDictionary(
+                        query = filter.query,
+                        direction = filter.direction,
+                        pathwayId = filter.selectedPathwayId,
+                        unmappedOnly = filter.unmappedOnly,
+                        register = filter.selectedRegister,
+                        posCode = filter.selectedPosCode,
+                        sourceId = filter.selectedSourceId,
+                        validationFilter = filter.selectedValidationFilter,
+                        audioEntryIdsOnly = audioEntryIds,
+                        limit = limit,
+                        offset = 0
+                    )
+                    _dictionarySearchResult.value = result
+                } catch (_: Exception) {
+                    // Preserve last known result on transient error
+                } finally {
+                    _isDictionaryLoading.value = false
+                }
+            }
         }
     }
 
-    val uiState: StateFlow<SalingoAppUiState> = combine(
+    // Load dialect-filtered learning vocabulary directly from Big Dictionary SQLite whenever pathway changes
+    private val activePathwayPoolFlow = repository.userPrefs
+        .map { it.activePathwayId }
+        .distinctUntilChanged()
+        .flatMapLatest { pathwayId ->
+            flow {
+                val cached = pathwayPoolCache[pathwayId]
+                if (cached != null) {
+                    emit(pathwayId to cached)
+                } else {
+                    val loaded = try {
+                        repository.getLearningEntriesForPathway(pathwayId)
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                    if (loaded.isNotEmpty()) {
+                        pathwayPoolCache[pathwayId] = loaded
+                    }
+                    emit(pathwayId to loaded)
+                }
+            }
+        }
+
+    private data class CoreBundle(
+        val prefs: UserPrefsSnapshot,
+        val progressMap: Map<String, PathwayProgressState>,
+        val history: List<LearningHistoryItem>,
+        val roomDictionary: List<DictionaryEntry>,
+        val audioAssets: List<AudioAsset>,
+        val mastery: List<VocabularyMasteryRecord>,
+        val activePool: Pair<String, List<DictionaryEntry>>
+    )
+
+    private val coreBundleFlow = combine(
         repository.userPrefs,
         repository.allPathwayProgress,
         repository.recentHistory,
         repository.dictionaryEntries,
         audioRepository.allAudioAssets,
-        _dictionaryFilter,
-        _statusBanner
+        repository.allVocabularyMastery,
+        activePathwayPoolFlow
     ) { values ->
         @Suppress("UNCHECKED_CAST")
-        val prefs = values[0] as UserPrefsSnapshot
-        @Suppress("UNCHECKED_CAST")
-        val progressMap = values[1] as Map<String, PathwayProgressState>
-        @Suppress("UNCHECKED_CAST")
-        val history = values[2] as List<LearningHistoryItem>
-        @Suppress("UNCHECKED_CAST")
-        val dictionary = values[3] as List<DictionaryEntry>
-        @Suppress("UNCHECKED_CAST")
-        val audioAssets = values[4] as List<AudioAsset>
-        val filter = values[5] as DictionaryFilterState
-        val banner = values[6] as String?
+        CoreBundle(
+            prefs = values[0] as UserPrefsSnapshot,
+            progressMap = values[1] as Map<String, PathwayProgressState>,
+            history = values[2] as List<LearningHistoryItem>,
+            roomDictionary = values[3] as List<DictionaryEntry>,
+            audioAssets = values[4] as List<AudioAsset>,
+            mastery = values[5] as List<VocabularyMasteryRecord>,
+            activePool = values[6] as Pair<String, List<DictionaryEntry>>
+        )
+    }
 
-        val activePathway = SasakLinguisticCatalog.pathwayById(prefs.activePathwayId)
-        val sections = CurriculumCatalog.buildCurriculumForPathway(activePathway.id)
+    val uiState: StateFlow<SalingoAppUiState> = combine(
+        coreBundleFlow,
+        _dictionaryFilter,
+        _dictionarySearchResult,
+        _dictionaryStats,
+        _isDictionaryLoading,
+        _statusBanner
+    ) { values ->
+        val core = values[0] as CoreBundle
+        val filter = values[1] as DictionaryFilterState
+        val searchResult = values[2] as DictionarySearchResult
+        val stats = values[3] as BigDictionaryStats
+        val isDictLoading = values[4] as Boolean
+        val banner = values[5] as String?
+
+        val activePathway = SasakLinguisticCatalog.pathwayById(core.prefs.activePathwayId)
+        val dbPoolForActive = if (core.activePool.first == activePathway.id && core.activePool.second.isNotEmpty()) {
+            core.activePool.second
+        } else {
+            null
+        }
+
+        val sections = CurriculumCatalog.buildCurriculumForPathway(
+            pathwayId = activePathway.id,
+            databaseEntries = dbPoolForActive,
+            masteryRecords = core.mastery,
+            audioAssets = core.audioAssets,
+            isAudioPlayable = ::isAudioPlayable
+        )
+
         val defaultUnlocked = if (activePathway.id == SasakLinguisticCatalog.PATHWAY_BASA_ALUS) 33 else 1
-        val activeProgress = progressMap[activePathway.id]
+        val activeProgress = core.progressMap[activePathway.id]
             ?: PathwayProgressState(pathwayId = activePathway.id, unlockedLevelNumber = defaultUnlocked)
 
-        val filteredDict = applyDictionaryFilters(dictionary, filter)
-        val dialects = dictionary.map { it.dialectOrSubdialectLabel }.distinct().sorted()
+        val vocabLookup = buildMap {
+            putAll(SasakLinguisticCatalog.entryById)
+            core.roomDictionary.forEach { put(it.entryId, it) }
+            dbPoolForActive?.forEach { put(it.entryId, it) }
+        }
 
         SalingoAppUiState(
             isPrefsLoaded = true,
-            prefs = prefs,
+            prefs = core.prefs,
             activePathway = activePathway,
             sections = sections,
-            allProgress = progressMap,
+            allProgress = core.progressMap,
             activeProgress = activeProgress,
-            recentHistory = history,
-            allDictionaryEntries = dictionary,
-            filteredDictionaryEntries = filteredDict,
+            recentHistory = core.history,
+            activePathwayVocabById = vocabLookup,
+            allDictionaryEntries = core.roomDictionary,
+            dictionarySearchResult = searchResult,
+            dictionaryStats = stats,
             dictionaryFilter = filter,
-            availableDialectsAndRegions = dialects,
-            audioAssets = audioAssets,
+            isDictionaryLoading = isDictLoading,
+            audioAssets = core.audioAssets,
+            vocabularyMastery = core.mastery,
             statusBannerMessage = banner
         )
     }.stateIn(
@@ -123,21 +260,30 @@ class SalingoViewModel(
 
     fun isAudioPlayable(asset: AudioAsset): Boolean = audioRepository.isAudioFilePlayable(asset)
 
-    fun findAudioForVocabulary(entry: DictionaryEntry): AudioAsset? {
+    fun findAudioForVocabulary(entry: DictionaryEntry, pathwayId: String? = null): AudioAsset? {
         return AudioRepository.resolveForVocabulary(
             assets = uiState.value.audioAssets,
             entryId = entry.entryId,
             vocabDisplayForm = entry.normalizedDisplayForm,
+            activePathwayId = pathwayId,
             isFilePlayable = ::isAudioPlayable
         )
     }
 
-    fun findAudioForExercise(lessonId: String, highlightText: String, correctAnswer: String): AudioAsset? {
+    fun findAudioForExercise(
+        lessonId: String,
+        highlightText: String,
+        correctAnswer: String,
+        vocabularyEntryId: String = "",
+        activePathwayId: String? = uiState.value.activePathway.id
+    ): AudioAsset? {
         return AudioRepository.resolveForExercise(
             assets = uiState.value.audioAssets,
             lessonId = lessonId,
             highlightText = highlightText,
             correctAnswer = correctAnswer,
+            vocabularyEntryId = vocabularyEntryId,
+            activePathwayId = activePathwayId,
             isFilePlayable = ::isAudioPlayable
         )
     }
@@ -306,6 +452,17 @@ class SalingoViewModel(
         }
     }
 
+    fun recordQuestionOutcome(pathwayId: String, vocabularyEntryId: String, isCorrect: Boolean) {
+        if (vocabularyEntryId.isBlank()) return
+        viewModelScope.launch {
+            repository.recordVocabularyAnswer(
+                pathwayId = pathwayId,
+                entryId = vocabularyEntryId,
+                isCorrect = isCorrect
+            )
+        }
+    }
+
     fun recordLessonCompletion(
         pathwayId: String,
         level: CurriculumLevel,
@@ -317,7 +474,8 @@ class SalingoViewModel(
                 pathwayId = pathwayId,
                 level = level,
                 correctCount = correctCount,
-                totalCount = totalCount
+                totalCount = totalCount,
+                activeCurriculum = uiState.value.sections
             )
             _lastStreakCelebration.value = streak
         }
@@ -332,26 +490,65 @@ class SalingoViewModel(
     }
 
     fun updateSearchQuery(query: String) {
+        _dictionaryPageLimit.value = DEFAULT_DICT_PAGE_SIZE
         _dictionaryFilter.value = _dictionaryFilter.value.copy(query = query)
     }
 
     fun updateSearchDirection(direction: SearchDirection) {
+        _dictionaryPageLimit.value = DEFAULT_DICT_PAGE_SIZE
         _dictionaryFilter.value = _dictionaryFilter.value.copy(direction = direction)
     }
 
     fun updatePathwayFilter(pathwayId: String?) {
-        _dictionaryFilter.value = _dictionaryFilter.value.copy(selectedPathwayId = pathwayId)
+        _dictionaryPageLimit.value = DEFAULT_DICT_PAGE_SIZE
+        _dictionaryFilter.value = _dictionaryFilter.value.copy(
+            selectedPathwayId = pathwayId,
+            unmappedOnly = false
+        )
     }
 
-    fun updateDialectFilter(dialect: String?) {
-        _dictionaryFilter.value = _dictionaryFilter.value.copy(selectedDialectOrRegion = dialect)
+    fun toggleUnmappedFilter() {
+        _dictionaryPageLimit.value = DEFAULT_DICT_PAGE_SIZE
+        val next = !_dictionaryFilter.value.unmappedOnly
+        _dictionaryFilter.value = _dictionaryFilter.value.copy(
+            unmappedOnly = next,
+            selectedPathwayId = if (next) null else _dictionaryFilter.value.selectedPathwayId
+        )
     }
 
     fun updateRegisterFilter(register: SpeechRegister?) {
+        _dictionaryPageLimit.value = DEFAULT_DICT_PAGE_SIZE
         _dictionaryFilter.value = _dictionaryFilter.value.copy(selectedRegister = register)
     }
 
+    fun updatePosFilter(posCode: String?) {
+        _dictionaryPageLimit.value = DEFAULT_DICT_PAGE_SIZE
+        _dictionaryFilter.value = _dictionaryFilter.value.copy(selectedPosCode = posCode)
+    }
+
+    fun updateSourceFilter(sourceId: String?) {
+        _dictionaryPageLimit.value = DEFAULT_DICT_PAGE_SIZE
+        _dictionaryFilter.value = _dictionaryFilter.value.copy(selectedSourceId = sourceId)
+    }
+
+    fun updateValidationFilter(validationFilter: String?) {
+        _dictionaryPageLimit.value = DEFAULT_DICT_PAGE_SIZE
+        _dictionaryFilter.value = _dictionaryFilter.value.copy(selectedValidationFilter = validationFilter)
+    }
+
+    fun toggleOnlyWithAudioFilter() {
+        _dictionaryPageLimit.value = DEFAULT_DICT_PAGE_SIZE
+        _dictionaryFilter.value = _dictionaryFilter.value.copy(
+            onlyWithAudio = !_dictionaryFilter.value.onlyWithAudio
+        )
+    }
+
+    fun loadMoreDictionaryEntries() {
+        _dictionaryPageLimit.value = _dictionaryPageLimit.value + DEFAULT_DICT_PAGE_SIZE
+    }
+
     fun clearDictionaryFilters() {
+        _dictionaryPageLimit.value = DEFAULT_DICT_PAGE_SIZE
         _dictionaryFilter.value = DictionaryFilterState()
     }
 
@@ -367,6 +564,7 @@ class SalingoViewModel(
                     _statusBanner.value = "Tidak ada entri valid yang ditemukan. Periksa format data."
                 } else {
                     val count = repository.importDictionaryEntries(parsed)
+                    _dictionaryRefreshTick.value += 1
                     _statusBanner.value = "Berhasil mengimpor $count entri kosakata ke Kamus Digital."
                 }
             } catch (e: Exception) {
@@ -379,41 +577,7 @@ class SalingoViewModel(
         _statusBanner.value = null
     }
 
-    private fun applyDictionaryFilters(
-        entries: List<DictionaryEntry>,
-        filter: DictionaryFilterState
-    ): List<DictionaryEntry> {
-        val q = filter.query.trim().lowercase()
-        return entries.filter { entry ->
-            val matchesQuery = if (q.isEmpty()) {
-                true
-            } else {
-                when (filter.direction) {
-                    SearchDirection.SASAK_TO_INDO ->
-                        entry.originalVocabulary.lowercase().contains(q) ||
-                            entry.normalizedDisplayForm.lowercase().contains(q) ||
-                            entry.exampleSentence.lowercase().contains(q)
-                    SearchDirection.INDO_TO_SASAK ->
-                        entry.indonesianMeaning.lowercase().contains(q) ||
-                            entry.exampleTranslation.lowercase().contains(q)
-                    SearchDirection.ALL ->
-                        entry.originalVocabulary.lowercase().contains(q) ||
-                            entry.normalizedDisplayForm.lowercase().contains(q) ||
-                            entry.indonesianMeaning.lowercase().contains(q) ||
-                            entry.exampleSentence.lowercase().contains(q) ||
-                            entry.exampleTranslation.lowercase().contains(q) ||
-                            entry.regionalLabel.lowercase().contains(q)
-                }
-            }
-            val matchesPathway = filter.selectedPathwayId == null ||
-                entry.pathwayIds.contains(filter.selectedPathwayId)
-            val matchesDialect = filter.selectedDialectOrRegion == null ||
-                entry.dialectOrSubdialectLabel == filter.selectedDialectOrRegion ||
-                entry.regionalLabel == filter.selectedDialectOrRegion
-            val matchesRegister = filter.selectedRegister == null ||
-                entry.speechRegister == filter.selectedRegister
-
-            matchesQuery && matchesPathway && matchesDialect && matchesRegister
-        }
+    companion object {
+        private const val DEFAULT_DICT_PAGE_SIZE = 80
     }
 }

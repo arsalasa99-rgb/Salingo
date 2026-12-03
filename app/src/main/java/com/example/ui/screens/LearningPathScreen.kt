@@ -528,6 +528,12 @@ private fun UnitHeaderCard(
                             backgroundColor = CorrectGreenContainer,
                             contentColor = CorrectGreen
                         )
+                    } else if (unit.isContentLimited) {
+                        SectionHeaderTag(
+                            label = "Konten Terbatas",
+                            backgroundColor = TenunGoldSoft,
+                            contentColor = TenunGoldDark
+                        )
                     }
                 }
                 Spacer(Modifier.height(3.dp))
@@ -542,6 +548,16 @@ private fun UnitHeaderCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (unit.isContentLimited && unit.contentCoverageNote.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = unit.contentCoverageNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SoftBurgundy,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             Spacer(Modifier.width(10.dp))
